@@ -97,4 +97,4 @@ Change the level at run time with the **Log Level** select (under the device's c
 
 ## Protocol Documentation
 See [`docs/neo-protocol.md`](docs/neo-protocol.md) for frame structures, controller broadcasts, read and write commands with expected replies, bit maps and registers. 
-See [`docs/neo-top-panel.md`](docs/neo-top-panel.md) for earlier RJ45 top panel bus analysis. This is incomplete because I pivoted to the easier JP18 integration. Also, the top panel held the bus down when it wasn't transmitting. So sharing it with an ESP32 was impossible without disconnecting the top panel completely, or an ugly hack like using relays or some such to disconnect the top panel momentarily while the ESP transmits.
+See [`docs/neo-top-panel.md`](docs/neo-top-panel.md) for earlier RJ45 top panel Y-cable bus analysis. This path was abandoned because it was not possible to transmit with the top panel connected.
