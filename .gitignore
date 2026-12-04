@@ -1,0 +1,24 @@
+# ESPHome build artifacts
+.esphome/
+build/
+*.bin
+*.elf
+
+# Secrets & local overrides
+secrets.yaml
+*.local.yaml
+
+# Packet captures & debug logs
+captures/
+*.pcap
+*.pcapng
+
+# Claude Code local machine permissions
+.claude/settings.local.json
+CLAUDE.md
+
+# OS / Editor junk
+.DS_Store
+__pycache__/
+*.pyc
+docs/experiments.md
