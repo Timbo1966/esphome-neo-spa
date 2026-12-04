@@ -1,9 +1,10 @@
 # Waterway NEO 1500: RJ-45 topside panel cable
 
+This is incomplete because I pivoted to the easier JP18 integration. The top panel held the bus down when it wasn't transmitting. So sharing it with an ESP32 was impossible without disconnecting the top panel completely, or an ugly hack like using relays or some such to disconnect the top panel momentarily while the ESP transmits. All work on this path was abandoned because I could not transmit with the panel connected.
+
 Earlier work (Sep-Nov 2026), before we moved to JP18. Framing is the same as JP18; see [neo-protocol.md](neo-protocol.md) section 1. JP18 is the supported path; this is reference only.
 
-
-The topside panel connects with a 4-pair RJ-45 cable: 2 wires 5 V, 2 wires ground, and two data pairs that carry **different buses**. Same framing as JP18, but A/B are reversed relative to the intuitive wiring. Crosstalk from the busy pair shows up on the quiet one, so a tap on the green pair also hears status frames. It is not line noise or a wiring fault.
+The topside panel connects with a 4-pair RJ-45 cable: 2 wires 5 V, 2 wires ground, and two data pairs that carry **different buses**. Same framing as JP18, but A/B are reversed relative to the intuitive wiring. Crosstalk from the busy pair shows up on the quiet one, so a tap on the green pair also hears status frames. It is not line noise or a wiring fault. Testing was performed with a Y-cable so the top panel was connected along with the ESP32.
 
 ## 1. Status bus (ORANGE pair)
 

@@ -44,8 +44,9 @@ static const char *neo_reg_name(int r) {
     case 0x74: return "rotate view";
     case 0x75: return "language";
     case 0x7E: return "WiFi module present (inferred)";
+    case 0x86: return "panel lock";
     case 0x87: return "No Heat Time";
-    case 0x95: return "register 0x95 (seen around pairing)";
+    case 0x95: return "register 0x95 (menu opened)";
     default: return nullptr;
   }
 }
@@ -56,6 +57,7 @@ static std::string neo_value_text(int reg, const std::string &hex, bool celsius)
   if (hex.size() == 2) {
     if (reg == 0x5D) return v == 0 ? "Normal" : v == 1 ? "Energy Saving" : v == 2 ? "Vacation" : hex;
     if (reg == 0x73) return v ? "Celsius" : "Fahrenheit";
+    if (reg == 0x86) return v == 0 ? "Off" : v == 1 ? "Panel" : v == 2 ? "Temp" : v == 3 ? "Menu" : hex;
     if (reg == 0x5C) return v ? "24-hour" : "12-hour";
     if (reg == 0x5E) {
       if (celsius) snprintf(b, sizeof(b), "%.1f C", v / 2.0f); else snprintf(b, sizeof(b), "%d F", v);
@@ -139,4 +141,21 @@ static std::string neo_describe(const std::string &frame, bool tx, const NeoStat
   if (t == "$F1") return "F1 (seen around WiFi pairing)";
   if (t == "$H3") return "H3 (Unknown; seen before a status burst)";
   return "Unrecognised frame";
+}
+
+// True while a 5-byte schedule (days mask, start hh mm, length hh mm; BCD) is running.
+// Day mask bit 0 = Sunday. A run that starts late in the day can carry past midnight.
+template <typename T>
+static bool neo_sched_active(const uint8_t *regs, int reg, const T &now) {
+  if (!now.is_valid()) return false;
+  auto bcd = [](uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); };
+  int days = regs[reg], start = bcd(regs[reg + 1]) * 60 + bcd(regs[reg + 2]);
+  int len = bcd(regs[reg + 3]) * 60 + bcd(regs[reg + 4]);
+  if (len <= 0) return false;
+  int dow = now.day_of_week - 1;            // ESPHome: 1 = Sunday
+  int mins = now.hour * 60 + now.minute;
+  if ((days >> dow) & 1 && mins >= start && mins < start + len) return true;
+  int yday = (dow + 6) % 7;                 // yesterday's run carrying past midnight
+  if ((days >> yday) & 1 && start + len > 1440 && mins < start + len - 1440) return true;
+  return false;
 }

@@ -12,11 +12,14 @@ Local Home Assistant integration and reverse-engineered RS-485 serial protocol d
 - **Protocol Decoder:** `neo_describe.h` writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Energy Saving").
 - **Home Assistant Entities:**
   - Thermostat: water temperature and setpoint (two-way)
-  - Switches: Light, Jet 1 (on = high speed), Jet 2 (Option output on the tested tub) NOTE: Some tubs may have different configurations.
-  - Heat Mode select (Normal / Energy Saving / Vacation)
-  - Serenity switch (turns off recirculation pump for a period of time)
-  - Sensors: heating, at target, Recirculate Mode (Jet 1 low, run by the spa), priming, serenity, ozone, spa clock, filter cycles 1-4, No Heat Time, Silent Time, bus/connection diagnostics
-  - Automatic spa clock sync after a power cut; status polling when no WiFi module is present
+  - Switches: Light, Jet 1 (on = high speed), Jet 2, Serenity (turns off the recirculation pump for a period of time: on = `serenity_minutes`, 30 by default; off ends it within a minute). NOTE: Some tubs may have different configurations; see `jet2_key`.
+  - Selects: Heat Mode (Normal / Energy Saving / Vacation), Temperature Units
+  - Schedules you can set: Filter Cycle 1-4, No Heat Time and Silent Time, each as a start time and a length
+  - Sensors: Water Temperature, Target Temperature, Active Filter Cycle, Heater (Off / Low / High: the heater starts on Low, 110 V, and goes to High, 220 V, after about 4.5 minutes; the panel shows one and three bars), Heating (on for Low or High), At Target Temperature, Recirculate Mode (Jet 1 low, run by the spa), Serenity Mode, Priming, Ozone, No Heat Time Active, Silent Time Active (on while that schedule is running)
+  - Diagnostics: Bus Active, Last Command Acked, Config Loaded, WiFi Module Present, Last Spa Boot, Spa Counter 0x43, Last ESP32 Boot, Corrupt Frames, Unknown Messages, WiFi Signal, IP Address, and the panel's Clock Format
+  - Configuration: Enable Hot Tub Control (off = listen only, nothing is ever sent), Language (English / Spanish / French / German / Norwegian / Italian), Panel Lock (Off / Panel / Temp / Menu; only one at a time. If Menu lock is on, the only ways out are this select or power-cycling the spa and opening the menu during priming), Log Level, Rotate Display, Status Polling, Auto Clock Sync After Reboot, Sync Spa Clock button
+  - If the spa stops answering for 30 s, Bus Active turns off and the spa's values show as unknown until it answers again
+  - Automatic spa clock sync after a power cut, and hourly if it drifts; status polling when no WiFi module is present
   - Home Assistant actions for filter cycles, No Heat / Silent Time and raw frames
   - Settings (setpoint, heat mode, schedules, units) re-read from the spa on a timer, so panel changes show up too
 
@@ -37,7 +40,7 @@ Local Home Assistant integration and reverse-engineered RS-485 serial protocol d
 | — | `EN` (DE / RE) | `GPIO5` | Direction control, high while transmitting |
 
 - Bus: 9600 baud, 8N1, ASCII frames.
-- Use a transceiver whose direction pin is driven by the ESP32. **Auto-direction RS-485 boards (e.g. M5Stack RS485-ISO) receive fine but cannot transmit to this controller** — see [docs/neo-top-panel.md](docs/neo-top-panel.md).
+- Use a transceiver whose direction pin is driven by the ESP32. **Auto-direction RS-485 boards (e.g. M5Stack RS485-ISO) receive fine but cannot transmit to this controller** — see [docs/neo-top-panel.md](docs/neo-top-panel.md) and [docs/rs485-auto-direction.md](docs/rs485-auto-direction.md) (work in progress).
 - No bias resistors are needed with the ESP32 as the only device on JP18. If the Waterway WiFi module stays connected too (Y-cable), add 330 Ω bias (A → 3.3 V, B → GND). Details in [docs/neo-protocol.md](docs/neo-protocol.md) section 2.2.
 - Turn the breaker off before connecting anything to JP18.
 
@@ -78,22 +81,24 @@ Local Home Assistant integration and reverse-engineered RS-485 serial protocol d
 ## Logging
 The firmware has DEBUG compiled in and starts at the `log_level` you set (INFO by default).
 
-- **INFO:** one line per frame, e.g. `RX: Status Update`, `RX: ACK`, `TX: Turning light on`. Routine polls and reads that the ESP32 sends are not shown.
-- **DEBUG:** the raw frame, then a decoded line underneath:
+- **INFO:** only what changed, e.g. `RX: Status update: Temp changed to 103.0F, heater low`, `RX: Register Update: heat mode = Vacation`, `TX: Turning light on`. Status frames that change nothing, and the ESP32's own routine polls and their replies, are not shown. All lines use the tag `spa`.
+- **DEBUG:** every frame on one line, raw frame then decoded text, plus what changed for status frames:
   ```
-  RX: $G0,0,00,00,00,10,67,00,!,AA,55
-  Water 103.0F, target 104.0F, normal mode, heating no, at target no, Jet 1 off, Jet 2 off, light off, ozone off, filter cycle 0, f7 high bits 00
+  RX: $G0,0,00,01,00,10,67,00,!,AA,55 | Water:103.0F, Target:104.0F, Heat mode:normal, Heater:off, At target:no, Jet1:low, Jet2:off, Light:off, Ozone:off, Filter cycle:none, Serenity:no, Priming:no (Temp changed to 103.0F)
   ```
 
 Change the level at run time with the **Log Level** select (under the device's configuration entities in Home Assistant); it goes back to `log_level` on restart. Logs are only streamed to whoever is watching (ESPHome dashboard, HA's device logs); Home Assistant does not store them.
 
 ## Current Progress
 - ✅ Receive and decode all status frames and reverse-engineered all known top panel commands and WiFi app commands.
-- ✅ All top panel controls and settings confirmed working on Neo 1500 except Demo Mode, Service Mode, and Panel Lock.
+- ✅ All top panel controls and settings confirmed working on Neo 1500 except Demo Mode, Service Mode and Special Temp.
+- ✅ Panel Lock (Panel / Temp / Menu) and Language: read and set from Home Assistant, and panel changes show up too. Locks only affect the panel; Home Assistant controls keep working.
+- ✅ Heater stages: the status frame shows Low (start-up, 110 V) and High (full power, 220 V) separately; confirmed with a meter.
+- 🔄 Special Temp (one-time 105/106 °F boost): panel only. It sends nothing on the bus and isn't in any readable register.
 - ✅ Controls function during post-boot priming and with or without the WiFi module
 - ✅ Serenity: Serenity mode requires a duration, and cannot be disabled prematurely. At the moment, it's a boolean switch for convenience. Turning it ON sets it to `serenity_minutes`, default 30, changeable in code; Turning OFF sets it to 1 minute, which ends it quickly.
 - 🔄 Untested on Neo 2100 but believed to work since the 2100 is compatible with the same WiFi module on which this is based
-- ❓ Ozone: Boolean switch. Controls optional Ozone generator in spa. I don't have one so it's untested but probably works.
+- ✅ Ozone: sensor only. The spa runs its optional ozone generator on its own schedule; there is no ozone command.
 
 ## Protocol Documentation
 See [`docs/neo-protocol.md`](docs/neo-protocol.md) for frame structures, controller broadcasts, read and write commands with expected replies, bit maps and registers. 

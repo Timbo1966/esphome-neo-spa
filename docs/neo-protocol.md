@@ -1,6 +1,8 @@
 # Waterway NEO 1500 RS-485 protocol
 
-CalSpas tub, Waterway NEO 1500 controller. Combined reference, updated 2026-12-03. The RJ-45 topside panel cable is covered separately in [neo-top-panel.md](neo-top-panel.md).
+> **Development work in progress.** This document is updated as the protocol is worked out; some details are still unconfirmed (see the confidence labels and section 3).
+
+CalSpas tub, Waterway NEO 1500 controller. Combined reference, updated 2026-12-04. The RJ-45 topside panel cable is covered separately in [neo-top-panel.md](neo-top-panel.md).
 
 "ESP32" below means our board (an M5Stack AtomS3 Lite, ESP32-S3) running ESPHome. "WiFi module" means the Waterway WiFi module 775-0504.
 
@@ -169,7 +171,7 @@ Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heatin
 | Name | Format | Description |
 |---|---|---|
 | `<mode>` | bitmap | Priming and Serenity, below |
-| `<pumps>` | bitmap | Jet 1 low/high, Pump 2, below |
+| `<pumps>` | bitmap | Jet 1 low/high, below |
 | `<acc>` | bitmap | Light and ozone, below |
 | `<heat>` | bitmap | Heater, at-temperature and Jet 2, below |
 | `<temp>` | hex | Water temperature. °F directly; in °C mode °C × 2 (`4B` = 37.5 °C), see Set Temp |
@@ -199,7 +201,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity.
 | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 7-3 | Unknown | R | 0 | Never seen set. |
-| 2 | P2 | R | 0 | Pump 2 running. For other models; never set on this tub (Jet 2 runs from the Option output, `<heat>` bit 0). |
+| 2 | Unknown | R | 0 | Never seen set. Might be a second pump on other models (a guess, untested). Jet 2 on this tub shows in `<heat>` bit 0. |
 | 1 | J1H | R | 0 | Jet 1 running at high speed (jets). |
 | 0 | J1L | R | 0 | Jet 1 running at low speed (Recirculate Mode). The spa starts it by itself. |
 
@@ -212,7 +214,7 @@ Values seen: `00` = Jet 1 off, `01` = Jet 1 low, `02` = Jet 1 high.
 | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 7 | LIGHT | R | 0 | Light on. |
-| 6 | OZONE | R | 1 | Ozone generator running (automatic). |
+| 6 | OZONE | R | 1 | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor). |
 | 5-0 | Unknown | R | 0 | Never seen set. |
 
 ##### `<heat>`
@@ -221,22 +223,18 @@ Values seen: `00` = Jet 1 off, `01` = Jet 1 low, `02` = Jet 1 high.
 
 | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|
-| 7 | HEAT | R | 0 | Heater on. |
+| 7 | HEAT | R | 0 | **Heater on, start-up stage (110 V).** Panel: heater icon with one bar. Every heating run in the logs (Nov 30 to Dec 4) begins with this bit; see `<filter>` bit 7. Confirmed 2026-12-04: one bar on the panel at 13:58:34, 110 V measured across the heater. |
 | 6 | AT_TEMP | R | 0 | Water at or above the setpoint. |
 | 5 | Unknown | R | 0 | Never seen set. |
 | 4 | Unknown | R | 1 | Always set so far. |
 | 3-1 | Unknown | R | 0 | Never seen set. |
 | 0 | JET2 | R | 0 | Option output on, which runs Jet 2 on this tub. |
 
-Common values: `10` = idle, `90` = heating, `50` = at temperature, `11` = Jet 2 on.
+Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Jet 2 on.
 
 ##### `<filter>`
-
-![G0 filter bit diagram](img/g0-filter.svg)
-
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7-4 | Unknown | R | 0 | Seen set (`10`, `80`, `C0` in the full byte); meaning unknown. |
+| 7 | HEAT2 | R | 0 | **Heater on, full power (220 V).** Panel: heater icon with three bars. After about 4.5 min in the start-up stage, `<heat>` bit 7 clears and this bit comes on instead (e.g. 2026-12-03 07:59:36 -> 08:04:02, 11:54:19 -> 11:58:45, 13:28:36 -> 13:33:02). Runs that end sooner only show `<heat>` bit 7. The two bits are never set together. It clears when heating stops (setpoint dropped below the water: `...,10,5C,80` -> `...,50,5C,00`). Confirmed 2026-12-04: start-up at 13:58:34 (one bar, 110 V across the heater), switched between 14:02:43 and 14:06:23 (three bars, 220 V). The firmware treats either bit as heating. |
+| 6-4 | Unknown | R | 0 | Meaning unknown. `C0` and `A0` show up briefly around the heater start-up -> running change. |
 | 3 | FC4 | R | 0 | Filter cycle 4 running. |
 | 2 | FC3 | R | 0 | Filter cycle 3 running. |
 | 1 | FC2 | R | 0 | Filter cycle 2 running. |
@@ -346,7 +344,7 @@ Settings with no `$G` read (12/24 hr mode, no-heat time, silent time, timeouts, 
 | Control | Does on this tub | Change in the `$G0` reply | Confidence |
 |---|---|---|---|
 | `00` | Jet 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed (ESP32), 123-176 ms |
-| `01` | App's "Jet 2": nothing | none | Confirmed (app) |
+| `01` | Sent by the app's "Jet 2" button; nothing happened on this tub | none | Seen (app capture, 2026-12) |
 | `07` | Light toggle | `<acc>` bit 0x80 | Confirmed (ESP32), 117-222 ms |
 | `08` | Option: Jet 2 toggle | `<heat>` bit 0x01 | Confirmed (app) |
 | `02`-`06` | seen on the panel bus, unidentified | | Unknown |
@@ -459,6 +457,8 @@ The general settings write. Hex for plain values, BCD for schedule bytes.
 | `$A9,1,05,54,7F23000900` | Silent time: every day, 23:00 for 9 h | `$A7,0,05,54,7F23000900` | Confirmed (app) |
 | `$A9,1,01,64,7F` | Filter cycle 2 days = every day | `$A7,0,01,64,7F` | Confirmed (ESP32) |
 | `$A9,1,01,59,F0` | Energy interval register 0x59 = 240 | `$A7,0,01,59,F0` | Confirmed (app) |
+| `$A9,1,01,86,03` | Panel lock = Menu (`00` off, `01` panel, `02` temp, `03` menu; see 2.7) | `$A7,0,01,86,03` | Confirmed (ESP32, 2026-12-04) |
+| `$A9,1,01,75,01` | Language = Spanish (`00`-`05`, see register 0x75); the panel switched at once | `$A7,0,01,75,01` | Confirmed (ESP32, 2026-12-04) |
 | `$A9,1,01,73,01` | Units register = °C. **Doesn't convert the setpoint; don't use.** | `$A7,0,01,73,01` | Confirmed (ESP32) |
 | `$A9,1,05,78,0000000013` | WiFi App Option Timer off (see below) | `$A7,0,05,78,0000000013` | Confirmed (ESP32) |
 
@@ -509,38 +509,154 @@ The app's "Reset" button sends `$I0,0,!,AA,55` (no data), repeated up to 3 times
 
 **Expected reply:** none seen. No `$A7`, and `$G0` didn't change (2026-12-03, during Serenity). In the app, most status icons (pump, O3, F1, F2, broom) lit for about 10 s and then went out, so it may be an app-side display test or an alert reset. Seen (app). Not used by the ESP32.
 
-### 2.7 Register map
+### 2.7 Registers
 
-From the boot dump, `$A4` reads and announcements. Schedules are BCD.
+The controller keeps its settings in a table of one-byte registers, addressed 0x00-0xFF. The panel, the WiFi module and the ESP32 each keep a copy, and the controller keeps them up to date. Settings live here; live state (pumps, light, heater, water temperature) does not, it is only in `$G0`.
 
-| Reg | Meaning | Example | Confidence |
+#### Summary
+
+- **Size:** 256 addressable bytes, one byte per register. All 256 can be read. The read command's start address is one byte, so nothing past 0xFF can be asked for, but a read starting at 0xFA returns 10 bytes (0xFA-0x103) and the repeating pattern of 0xC8-0xFF carries on into them. The table may be larger than what the bus can reach.
+- **Known:** about 60 registers have a known meaning. Many others read `FF` or `00` and are probably unused.
+- **Not code:** the controller's program lives in its microcontroller's own flash, which the bus can't reach. This table is only the settings and status bytes the controller shares with the panel and the WiFi module, like a config file it hands out.
+- **Non-volatile, mostly:** setpoint, schedules, heat mode, units, locks and timeouts survive a power cycle, so they are saved (EEPROM or flash). Some bytes change by themselves and are live values or counters: the counter at 0x43, the date at 0x96-0x98, and probably 0x06/0x07 and 0x1A-0x1D. From outside we can't tell which bytes are saved and which are only in RAM. The clock is not in the table and resets at every power cycle.
+- **Where things are:**
+
+| Range | What's there |
+|---|---|
+| 0x00-0x42 | unknown status/config bytes; 0x06/0x07 and 0x1A-0x1D changed during the 2026-12-04 lockup (2.9) |
+| 0x43 | a counter, meaning unknown: rises in steps of 6 at power-ups and also with panel menu use. **Not a boot counter** |
+| 0x46-0x53 | timeouts and Serenity minutes |
+| 0x54-0x58 | silent time |
+| 0x59-0x5E | energy interval, clock format, heat mode, setpoint |
+| 0x5F-0x72 | filter cycles 1-4 |
+| 0x73-0x75 | units, rotate view, language |
+| 0x78-0x7E | WiFi app option timer, WiFi module flag |
+| 0x86 | panel lock |
+| 0x87-0x8B | no-heat time |
+| 0x95-0x98 | "menu opened" marker, a date |
+| (none) | Special Temp (panel menu: heat once to 105 or 106 °F, then return to the normal setpoint). No bus traffic when set, and full reads of 0x00-0xFF with it on (105, and 106 in both heater stages) showed no change; the setpoint 0x5E stays at the normal value. Confirmed 2026-12-04. Not settable from the ESP32. |
+| 0xA0-0xB3 | unknown, maybe equipment config |
+| 0xC8-0xFF | a repeating 6-byte record, unknown |
+
+- **How it was found:**
+  1. Captures of the WiFi module: the app polled `$A4,0,0A,<start>` and got 10 bytes back, and the controller announced every change as `$A7,0,<count>,<start>,<bytes>`. Changing one setting in the app or on the panel showed exactly which byte moved (setpoint 0x5E, heat mode 0x5D, schedules, and on 2026-12-04 the lock at 0x86).
+  2. The boot dump: at every power-up the controller sends 0x00-0xB3 in seven `$A7` frames.
+  3. ESP32 reads: any 10 bytes on demand, so two full snapshots can be compared (as for the 2026-12-04 lockup).
+
+#### How registers are read
+
+| Way | Frame | Covers | Notes |
 |---|---|---|---|
-| 0x43 | boot counter | rises at every power-up (+1 and +6 both noted) | Inferred |
-| 0x46 | pump-high timeout, min | `14` = 20 | Confirmed |
-| 0x47 | pump-low timeout, min | `1E` = 30 | Confirmed |
-| 0x48 | unknown (set by `$T3`) | | Unknown |
-| 0x49 | light timeout, min | `25` = 37 | Confirmed |
-| 0x51-0x52 | unknown (set by `$T6`) | | Unknown |
-| 0x53 | Serenity minutes (set by `$T7`) | `14` = 20 | Confirmed (app) |
-| 0x54-0x58 | silent time: days, start, duration; panel change stored, not announced (2026-12-03) | `7F 23 00 09 00` | Confirmed |
-| 0x59 | energy interval | `F0` | Old notes, meaning unclear |
-| 0x5C | 24-hour clock | `01` = on | Confirmed |
-| 0x5D | heat mode | `01` = Energy Saving | Confirmed |
-| 0x5E | setpoint | `66` = 102 °F | Confirmed |
-| 0x5F-0x63 | filter cycle 1: days, start, duration | `7F 06 30 02 00` | Confirmed |
-| 0x64-0x68 | filter cycle 2 | `7F 18 45 01 30` | Confirmed |
-| 0x69-0x6D | filter cycle 3 | `7F 01 15 00 45` | Confirmed |
-| 0x6E-0x72 | filter cycle 4 | `7F 13 00 01 00` | Confirmed |
-| 0x73 | units | `01` = °C | Confirmed |
-| 0x74 | rotate view: `00` normal, `01` rotated; panel change announced | | Confirmed (panel, 2026-12-03) |
-| 0x75 | language | old notes: 1 English, 2 Spanish, 6 Italian; firmware notes: 0 English, 1 Spanish, 5 Italian. Check with an `$A4` read. | Unknown |
-| 0x78-0x7C | WiFi App Option Timer: days, start, duration (use unknown; nothing seen in `$G0` when it ran) | `00 00 00 00 13` = off | Seen |
+| Read request | `$A4,0,0A,<start>` -> `$A4,0,<10 bytes>` | any 10 registers from `<start>` | The reply carries no address, so match it to the request you just sent (the firmware remembers the last `<start>`). Reads 0x00-0xFF all work, 26 reads cover the whole table. Harmless: reading changes nothing. |
+| Boot dump | `$A7,0,<count>,<start>,<data>` x 7 | 0x00-0x1D, 0x32-0x4F, 0x46-0x5E, 0x5F-0x77, 0x78-0x95, 0xA0-0xB3 | Sent once at every controller boot (2.3), and again when the panel asks for it at its own power-up. 0xB4-0xFF are never in the dump. |
+| Announcement | `$A7,0,<count>,<start>,<data>` | the registers that just changed | After a write from us, the app or the panel (2.4). **Not** sent for schedules changed on the panel (filter cycles, silent time, no-heat time) or for 0x00-0x1D changes; those only show up in the next read or boot dump. |
+| Dedicated reads | `$G5`, `$G7`, `$G8`, `$G9` (2.5) | units, setpoint, heat mode, filter cycles | Same values as the registers, in the `$G` format. |
+
+The firmware reads 0x3C-0x8B (8 reads) 15 s after it starts and every `full_read_s` (1800 s); 0x50-0x6D and 0x82-0x8B (5 reads) every `quick_read_s` (300 s) and 20 s after the panel announces a schedule-days change. It also takes every boot dump and announcement as it arrives.
+
+#### How registers are written
+
+There is no "write any register" command that is safe for everything. Use the dedicated command where there is one:
+
+| Register(s) | Write with | Notes |
+|---|---|---|
+| 0x46-0x49 timeouts | `$T3` | |
+| 0x51-0x52 | `$T6` | meaning unknown |
+| 0x53 Serenity minutes | `$T7` | also starts Serenity |
+| 0x5C clock format | `$S8` | |
+| 0x5D heat mode | `$S4` | |
+| 0x5E setpoint | `$S3` | |
+| 0x5F-0x72 filter cycles | `$S5` (times), `$A9` (day masks) | `$T9` stored wrong masks once; see 2.6 |
+| 0x73 units | `$S1` | **not** `$A9`: a raw write doesn't convert the setpoint |
+| 0x54-0x58 silent time, 0x87-0x8B no-heat time, 0x59, 0x74 rotate view, 0x78-0x7C | `$A9,1,<count>,<start>,<data>` | The general write. The controller echoes the stored bytes with `$A7`; different bytes mean it changed or refused the value. |
+
+Rules learned the hard way:
+- **Write only registers you understand.** The app's no-heat screen wrote 0xEA-0xEE instead of 0x87 and the panel then misbehaved until the bytes were restored and the spa power-cycled (see 0xEA below).
+- **One write at a time.** Wait for the `$A7` echo before the next write (the firmware waits `cmd_gap_ms` after every command).
+- The ESP32 has never written 0x00-0x45, 0x80-0x86, 0x8C-0xE9 or 0xEF-0xFF.
+
+#### Which registers change
+
+Registers that change in normal use: 0x43 (a counter), 0x46-0x49, 0x51-0x58, 0x5C-0x75 (settings, schedules, setpoint), 0x78-0x7C, 0x86 (lock), 0x87-0x8B, 0x95 and 0x96-0x98 (date). Everything else has been constant in every read so far, apart from 0x06, 0x07, 0x09 and 0x1A-0x1D during the 2026-12-04 lockup (2.9). A change in any of those "constant" registers is worth a closer look; a local daily check compares all 256 against a baseline for exactly that.
+
+#### Register map
+
+Values in the "Now" column are a full read on 2026-12-04, spa in °F, normal state.
+
+| Reg | Meaning | Now | Confidence |
+|---|---|---|---|
+| 0x00 | unknown | `02` | Unknown |
+| 0x01-0x05 | unknown | `00` | Unknown |
+| 0x06 | **possibly panel lock** (see 2.9) | `00`; `01` while the panel was locked and misbehaving | Speculation |
+| 0x07 | **possibly temp lock** (see 2.9) | `00`; `01` at the same time as 0x06 | Speculation |
+| 0x08 | unknown | `01` | Unknown |
+| 0x09 | unknown; `00` while 0x06/0x07 were `01` | `01` | Unknown |
+| 0x0A-0x0C | unknown | `00` | Unknown |
+| 0x0D-0x0F | unused? | `FF` | Unknown |
+| 0x10, 0x11 | unknown | `00 01` | Unknown |
+| 0x12-0x19 | unused? | `FF` | Unknown |
+| 0x1A-0x1D | possibly a short history list (error codes?), newest last | `FF FF 08 02`; `03 08 0A FF` during the 2026-12-04 event | Speculation |
+| 0x1E-0x20 | unused? | `FF` | Unknown |
+| 0x21-0x27 | unknown | `00` | Unknown |
+| 0x28-0x2F | unknown | `17 15 14 16 06 00 07 01` | Unknown |
+| 0x30-0x42 | unknown | `FF 0A 00 00 00 05 0A 00 00 0A 15 34 07 00 01 06 02 03 02` | Unknown |
+| 0x43 | a counter, meaning unknown (see above). Went 12, 18, 30, 66, 72, 78, 90 (decimal) on 2026-12-04, always in steps of 6, some of them without a restart | `5A` | Seen |
+| 0x44-0x45 | constant `AA 55` (same bytes as the frame trailer) | `AA 55` | Seen |
+| 0x46 | pump-high timeout, min | `0F` = 15 | Confirmed |
+| 0x47 | pump-low timeout, min | `23` = 35 | Confirmed |
+| 0x48 | unknown (set by `$T3`) | `1E` | Unknown |
+| 0x49 | light timeout, min | `2A` = 42 | Confirmed |
+| 0x4A-0x50 | unknown | `00 00 07 00 00 03 00` | Unknown |
+| 0x51-0x52 | unknown (set by `$T6`) | `3C 05` | Unknown |
+| 0x53 | Serenity minutes (set by `$T7`) | `01` | Confirmed |
+| 0x54-0x58 | silent time: days, start hh mm, duration hh mm (BCD) | `7F 23 00 09 00` = every day 23:00 for 9 h | Confirmed |
+| 0x59 | energy interval? | `F0` | Old notes, meaning unclear |
+| 0x5A | unknown | `01` | Unknown |
+| 0x5B | unknown | `00` | Unknown |
+| 0x5C | clock format: `00` 12 h, `01` 24 h | `00` | Confirmed |
+| 0x5D | heat mode: `00` Normal, `01` Energy Saving, `02` Vacation | `00` | Confirmed |
+| 0x5E | setpoint (°F, or °C x 2) | `56` = 86 °F | Confirmed |
+| 0x5F-0x63 | filter cycle 1: days, start hh mm, duration hh mm | `2A 09 00 02 00` | Confirmed |
+| 0x64-0x68 | filter cycle 2 | `7F 12 00 02 00` | Confirmed |
+| 0x69-0x6D | filter cycle 3 | `7F 15 00 00 00` | Confirmed |
+| 0x6E-0x72 | filter cycle 4 | `7F 18 00 00 00` | Confirmed |
+| 0x73 | units: `00` °F, `01` °C | `00` | Confirmed |
+| 0x74 | rotate view: `00` normal, `01` rotated; panel change announced | `00` | Confirmed (panel); writing it with `$A9` untested |
+| 0x75 | language: `00` English, `01` Spanish, `02` French, `03` German, `04` Norwegian, `05` Italian (all set on the panel 2026-12-04) | `00` | Confirmed |
+| 0x76-0x77 | unknown | `00` | Unknown |
+| 0x78-0x7C | WiFi App Option Timer: days, start, duration (what it drives is unknown) | `00 00 00 00 13` = off | Seen |
+| 0x7D | unknown | `00` | Unknown |
 | 0x7E | WiFi module answered at boot | `01` | Inferred (7 boots) |
-| 0x87-0x8B | no-heat time | `7F 23 15 08 30`; panel changes stored here, not announced (2026-12-03) | Confirmed |
-| 0x95 | unknown; announced as `00` around pairing and menu use | | Unknown |
-| 0x96-0x98 | possibly a date (`30 11 26`, the pairing day) | | Unknown |
-| 0xA0-0xB3 | unknown; 0xA0 maybe equipment config | | Unknown |
-| 0xEA-0xEE | unknown. The app's no-heat screen (3:01 AM for 1:03, Mon/Wed/Fri) wrote `D9 D9 D0 F5 F5` here (`$A7,0,05,EA,...`) and left 0x87-0x8B alone; the app then showed "00 AM, 0 duration". `$A4,0,0A,E6` read `01 01 00 15 D9 D9 D0 F5 F5 15` (2026-12-03). Use 0x87 for no-heat. Afterwards the panel misbehaved (most buttons dead, Menu toggled the jets) and `$G0` field 7 showed `80`; we restored `24 08 01 01 00` (0xC8-0xFF is a repeating 6-byte record `01 01 00 15 24 08`), power-cycled, and the panel worked again. **Don't use the app's no-heat screen.** | | Seen (app) |
+| 0x7F | unknown | `00` | Unknown |
+| 0x80-0x83 | unknown | `32 32 32 32` | Unknown |
+| 0x84-0x85 | unknown | `00` | Unknown |
+| 0x86 | **lock** (see Panel locks below): `00` none, `01` panel lock, `02` temp lock, `03` menu lock (set in the panel menu 2026-12-04; each change announced at once, e.g. `$A7,0,01,86,02`). **Writable:** `$A9,1,01,86,00` -> `$A7,0,01,86,00` in 0.28 s cleared a menu lock (ESP32, 2026-12-04) | `00` | Confirmed (panel); write confirmed (ESP32) |
+| 0x87-0x8B | no-heat time: days, start, duration (BCD); panel changes stored, not announced | `14 12 00 00 00` | Confirmed |
+| 0x8C-0x94 | unknown | `00` | Unknown |
+| 0x95 | unknown; announced as `00` around pairing and boot, and each time the panel menu is opened (seen 2026-12-04) | `00` | Unknown |
+| 0x96-0x98 | a date, dd mm yy: `30 11 26` on the WiFi pairing day, `04 12 26` today. Possibly the date of the last clock set or power-up | `04 12 26` | Inferred |
+| 0x99-0x9F | unused? | `FF` | Unknown |
+| 0xA0-0xB3 | unknown; 0xA0 maybe equipment config. Pairs of `00 01` from 0xA6 | `1E 01 50 01 32 01 00 01 ...` | Unknown |
+| 0xB4-0xBD | unused? | `FF` | Unknown |
+| 0xBE-0xC7 | unknown | `00` | Unknown |
+| 0xC8-0xFF | a repeating 6-byte record `01 01 00 15 24 08` (0xCE reads `08`, the only break in the pattern) | | Unknown |
+| 0xEA-0xEE | inside that record. The app's no-heat screen (3:01 AM for 1:03, Mon/Wed/Fri) wrote `D9 D9 D0 F5 F5` here (`$A7,0,05,EA,...`) instead of 0x87-0x8B. Afterwards the panel misbehaved (most buttons dead, Menu toggled the jets); we restored `24 08 01 01 00`, power-cycled, and the panel worked again. **Don't use the app's no-heat screen.** | `24 08 01 01 00` | Seen (app) |
+
+#### Panel locks (register 0x86)
+
+The locks are mutually exclusive: 0x86 holds one value, so only one lock can be on at a time. What each lock blocks on the panel (tested 2026-12-04):
+
+| 0x86 | Lock | Blocks | Still works |
+|---|---|---|---|
+| `00` | Off | nothing | everything |
+| `01` | Panel | jets and temperature | the menu (so it can be unlocked from the panel) |
+| `02` | Temp | temperature up/down | jets, light, menu |
+| `03` | Menu | the menu | jets, light, temperature |
+
+- Set from the panel menu, the controller announces the new value at once (`$A7,0,01,86,<nn>`).
+- Written from the bus with `$A9,1,01,86,<nn>`; echoed as `$A7,0,01,86,<nn>` in about 0.3 s. Confirmed (ESP32): writing `00` cleared a menu lock.
+- **If menu lock is on, there are only two ways to undo it:** from the ESP32 (one write of `00`, the firmware's Panel Lock select), or by power-cycling the spa and opening the menu while it is priming. The panel's menu can't be used otherwise, since it is the thing that is locked.
+- Locks only affect the panel. Bus commands from the ESP32 (keys, setpoint, settings) still work with any lock on. Confirmed (ESP32, 2026-12-04).
 
 Day mask (`<days>`), the first byte of each schedule (filter cycles, silent time, no-heat time):
 
@@ -561,17 +677,46 @@ Values: `7F` = every day, `2A` = Mon/Wed/Fri, `01` = Sunday, `40` = Saturday.
 - Serenity start is `$T7` (2.6). No ozone command appears in any capture.
 - Packet captures of the WiFi module were taken Nov 12 and Nov 30 (not published: they contain the PubNub keys).
 
+### 2.9 Panel lockup on 2026-12-04
+
+What happened, in order (times MST):
+
+0. The panel worked normally on the evening of Dec 3 and was misbehaving the next morning. HA's history shows **no spa restart overnight**: the 0x43 counter stayed at 12 and "Last Spa Boot" stayed at Dec 3 4:38 PM until the deliberate power cycle at 11:24, Bus Active never went off, and priming never came on. The ESP32 itself ran without a restart from 8:30 PM to 9:55 AM (firmware installs at 9:55 and 10:33 restarted only the ESP32). Overnight it sent only its usual traffic: status polls every 5 s, register reads every 5 and 30 minutes, and at most an hourly clock correction. So whatever changed did so without a reboot.
+1. 10:17-10:23: normal use from HA (setpoint, light, jets).
+2. By 11:23: Tim found **panel lock** on. Nobody had set it on purpose, and we know no bus command for it.
+3. 11:24 and 11:25: two boot sequences 40 s apart (the power cycle, then possibly the panel's own start-up). At each, the ESP32 sent the clock (`$S6`) during priming, 20 s after the boot dump, because the clock read "not set".
+4. 11:26: full register read with the lock on (the "locked" column below).
+5. 11:29: priming ended. The panel buttons then misbehaved; the bus shows Jet 1 stepping off/low/high every 0.5-1 s for about 30 s.
+6. 11:31: another boot, another `$S6` during priming. Status polling and clock sync were then turned off in HA, so the ESP32 sent nothing.
+7. A boot with JP18 unplugged, then one at 11:47 with it plugged in and the ESP32 silent. On that boot priming ended after 5 s and the setpoint stepped down 97 -> 86 °F, about one step a second.
+8. 12:00: full register read; the panel was working again.
+
+Registers that differed between the two reads (setpoint and 0x43 counter changes left out):
+
+| Reg | Locked / misbehaving (11:26) | Normal (12:00) | Normal boot dump, earlier day |
+|---|---|---|---|
+| 0x06 | `01` | `00` | `00` |
+| 0x07 | `01` | `00` | `00` |
+| 0x09 | `00` | `01` | `01` |
+| 0x1A-0x1D | `03 08 0A FF` | `FF FF 08 02` | `FF FF 08 02` |
+
+**Speculation:** 0x06 and 0x07 may be lock-related. In the 11:26 read the panel still showed its lock while 0x86 (the lock setting, see Panel locks) was `00`, so whatever the panel showed was not the normal lock setting; 0x06/0x07 = `01` are the only candidates found. Setting temp lock from the panel menu later that day changed only 0x86 (`00` -> `02`, announced at once; panel lock = `01`, menu lock = `03`, and `$A9,1,01,86,00` from the ESP32 unlocks), not 0x06/0x07, so the lock setting itself lives in 0x86. 0x09 may be a matching "enabled" flag. 0x1A-0x1D may be a short history (error codes?). Waterway's documented way out of a panel lock is to power-cycle and use the menu during priming.
+
+**Firmware bug found afterwards:** ESPHome template switches run their off action at every ESP32 start-up (default `restore_mode`). So each ESP32 restart from the build with the Serenity switch onwards sent `$T7,1,01,02` (Serenity for 1 minute, which is why 0x53 reads `01`), and the Enable Hot Tub Control switch came up off. The ESP32 restarts that day were firmware installs, not spa boots, and the overnight build had no Serenity switch, so this doesn't explain the overnight change. Fixed with `restore_mode: DISABLED` on every switch that sends something.
+
+**What it was not:** the ESP32 never writes 0x00-0x1D, and on the boot in step 7 it sent nothing at all. What it did send on the earlier boots was the clock set during priming, plus status polls and reads. Whether the clock set during priming upsets the panel is not settled; the "Enable Hot Tub Control" switch (listen only) exists to test this kind of thing.
+
 ---
 
 ## 3. Still unknown
 
-- `$G0` field 1, field 5 bit 0x10, field 7 high nibble; how Serenity's 0x50 splits.
+- `$G0` field 1, field 5 bit 0x10, field 7 bits 6-4; how Serenity's 0x50 splits. (The two heating bits are the heater's two stages, 2.4.)
+- Registers 0x00-0x45 (0x06/0x07 and 0x1A-0x1D changed during the 2026-12-04 lockup, 2.9; the lock itself is 0x86).
 - Why `$G0` comes in 25-30 min waves with no WiFi module.
 - `$G1` fields, `$G3`, `$H3`, `$I0` (app Reset, effect unknown), `$F1`. 
 - Registers 0x48, 0x51-0x53, 0x78-0x7C, 0x95, 0x96-0x98, 0xA0-0xB3.
-- Day-mask bit order.
-- Whether the controller accepts setpoints above 104 °F.
-- An ozone command (none in any capture). Serenity: found, `$T7` (2.6).
+- What caused the 2026-12-04 panel lockup (2.9).
+- An ozone command (none in any capture; the spa runs ozone on its own schedule, so the firmware only reports it). Serenity: found, `$T7` (2.6).
 - One unexplained ~6-hour overnight bus silence (2026-10). Possibly a long gap between `$G0` waves.
 
 ## 4. Hardware history
@@ -592,3 +737,9 @@ Values: `7F` = every day, `2A` = Mon/Wed/Fri, `01` = Sunday, `40` = Saturday.
   - Status: polling.
   - Settings: read with `$A4` at start-up and every 30 min, and the panel-changeable ones every 5 min.
 - **Never send a control or setting that wouldn't change anything.** The firmware compares with the spa's current state first.
+
+## 6. To-do
+
+- **Special Temp** (one-time boost to 105 or 106 °F from the panel menu, then back to the normal setpoint): so far it can only be set on the panel. Setting it sends nothing on the bus, `$S3` above 104 is silently ignored (105 and 108 tried, no `$A7`), and full reads of 0x00-0xFF with it on showed no change (2026-12-04). Still to check: whether a boost really heats past 104 (start one with the water near 104 and watch the water temperature and heater bits), and whether the boost target is in registers above 0xFF.
+- Raw writes to the setpoint (0x5E) and heat mode (0x5D): untested. `$S3`/`$S4` are used instead; a raw setpoint write probably skips the 104 °F limit, so don't try it on a tub in use.
+- Other tubs: confirm the Jet 2 key and status bit on a tub with a real second pump (2.6).
