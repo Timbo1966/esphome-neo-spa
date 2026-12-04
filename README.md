@@ -1,19 +1,20 @@
-# ESPHome Waterway Neo 1500 / 2100 Spa Controller
+# ESPHome Waterway Neo Spa Controller
 
 ESPHome integration for Waterway Neo 1500/2100 series hot tub controllers in Home Assistant.
 
-Local Home Assistant integration and reverse-engineered RS-485 serial protocol documentation for **Waterway Neo 1500 and 2100 series** hot tub controllers, connecting an **ESP32** directly to the controller's onboard WiFi module port on JP18.
+Local Home Assistant integration and reverse-engineered RS-485 serial protocol documentation for **Waterway Neo 1500 and 2100 series** hot tub controllers, connecting an **ESP32** directly to the controller's onboard WiFi module port on JP18. Tested only on the Neo 1500 but believed to work on the 2100 as well.
 
 > **WARNING & DISCLAIMER:** Spa packs operate on **220V high-current power**, presenting a **serious risk of severe injury or death from electrocution**. **Always turn off power at the main circuit breaker** before opening the Waterway Neo controller enclosure or connecting/disconnecting any wiring. Additionally, improper wiring, voltage mismatches, or bus collisions on the RS-485 WiFi port can permanently damage or blow your controller board. Building, wiring, and using this integration is done entirely at your own risk.
 
 ## Features
-- **100% Local Control:** No cloud needed. Works with the Waterway WiFi module still plugged in, or without it.
+- **100% Local Control:** No cloud needed. Works with the Waterway WiFi module still plugged in (if you make a Y-cable), or without it. Note: The WiFi module and app are terrible and support from Waterway is somewhere between poor and non-existent. The app does not even work on modern Android versions.
 - **Non-Invasive Connection:** Plugs into the JP18 RS-485 WiFi header on the Waterway Neo mainboard without splicing topside keypad wires.
 - **Protocol Decoder:** `neo_describe.h` writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Energy Saving").
 - **Home Assistant Entities:**
   - Thermostat: water temperature and setpoint (two-way)
-  - Switches: Light, Jet 1 (on = high speed), Jet 2 (Option output on the tested tub)
-  - Heat Mode select (Normal / Energy Saving / Vacation), Serenity switch
+  - Switches: Light, Jet 1 (on = high speed), Jet 2 (Option output on the tested tub) NOTE: Some tubs may have different configurations.
+  - Heat Mode select (Normal / Energy Saving / Vacation)
+  - Serenity switch (turns off recirculation pump for a period of time)
   - Sensors: heating, at target, Recirculate Mode (Jet 1 low, run by the spa), priming, serenity, ozone, spa clock, filter cycles 1-4, No Heat Time, Silent Time, bus/connection diagnostics
   - Automatic spa clock sync after a power cut; status polling when no WiFi module is present
   - Home Assistant actions for filter cycles, No Heat / Silent Time and raw frames
