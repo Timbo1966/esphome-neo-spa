@@ -4,7 +4,7 @@ ESPHome integration for Waterway Neo 1500/2100 series hot tub controllers in Hom
 
 Local Home Assistant integration and reverse-engineered RS-485 serial protocol documentation for **Waterway Neo 1500 and 2100 series** hot tub controllers, connecting an **ESP32** directly to the controller's onboard WiFi module port on JP18. Tested only on the Neo 1500 but believed to work on the 2100 as well.
 
-> **WARNING & DISCLAIMER:** Spa packs operate on **220V high-current power**, presenting a **serious risk of severe injury or death from electrocution**. **Always turn off power at the main circuit breaker** before opening the Waterway Neo controller enclosure or connecting/disconnecting any wiring. Additionally, improper wiring, voltage mismatches, or bus collisions on the RS-485 WiFi port can permanently damage or blow your controller board. Building, wiring, and using this integration is done entirely at your own risk.
+> **SAFETY WARNING & DISCLAIMER:** Spa packs operate on **220V 60A power**, presenting a **serious risk of severe injury or death from electrocution**. **Always turn off power at the main circuit breaker** before opening the Waterway Neo controller enclosure or connecting/disconnecting any wiring. Additionally, improper wiring, voltage mismatches, or bus collisions on the RS-485 WiFi port can permanently damage or blow your controller board. Building, wiring, and using this integration is done entirely at your own risk.
 
 ## Features
 - **100% Local Control:** No cloud needed. Works with the Waterway WiFi module still plugged in (if you make a Y-cable), or without it. Note: The WiFi module and app are terrible and support from Waterway is somewhere between poor and non-existent. The app does not even work on modern Android versions.
@@ -43,7 +43,7 @@ Local Home Assistant integration and reverse-engineered RS-485 serial protocol d
 
 ## Installation (ESPHome)
 1. Clone this repository into your ESPHome configuration folder, so you have `<config>/esphome-neo-spa/`.
-2. Create your own device file next to it, e.g. `<config>/hot-tub.yaml`. It holds only what is specific to your install and pulls in the rest:
+2. Create your own device file in the config folder, e.g. `<config>/hot-tub.yaml`. It holds only what is specific to your install and pulls in the rest:
 
    ```yaml
    substitutions:
@@ -88,14 +88,13 @@ The firmware has DEBUG compiled in and starts at the `log_level` you set (INFO b
 Change the level at run time with the **Log Level** select (under the device's configuration entities in Home Assistant); it goes back to `log_level` on restart. Logs are only streamed to whoever is watching (ESPHome dashboard, HA's device logs); Home Assistant does not store them.
 
 ## Current Progress
-- ✅ Receive and decode all status frames
-- ✅ Light, Jet 1, Jet 2 (Option), setpoint, heat mode, clock, filter cycles, No Heat Time — confirmed working
-- ✅ Works during priming and without the WiFi module
-- ✅ Temperature units (`$S1`, the spa converts the setpoint too), periodic settings reads
-- 🔄 Filter-cycle status bits
-- 🔄 Tubs with a real Jet 2 pump or different options (`jet2_key` substitution; untested on other tubs)
-- ✅ Serenity: switch (on = `serenity_minutes`, default 30); a panel key press ends it. off sets 1 minute, which ends it
-- ❓ Ozone: status only, no command found
+- ✅ Receive and decode all status frames and reverse-engineered all known top panel commands and WiFi app commands.
+- ✅ All top panel controls and settings confirmed working on Neo 1500 except Demo Mode, Service Mode, and Panel Lock.
+- ✅ Controls function during post-boot priming and with or without the WiFi module
+- ✅ Serenity: Serenity mode requires a duration, and cannot be disabled prematurely. At the moment, it's a boolean switch for convenience. Turning it ON sets it to `serenity_minutes`, default 30, changeable in code; Turning OFF sets it to 1 minute, which ends it quickly.
+- 🔄 Untested on Neo 2100 but believed to work since the 2100 is compatible with the same WiFi module on which this is based
+- ❓ Ozone: Boolean switch. Controls optional Ozone generator in spa. I don't have one so it's untested but probably works.
 
 ## Protocol Documentation
-See [`docs/neo-protocol.md`](docs/neo-protocol.md) for frame structures, controller broadcasts, read and write commands with expected replies, bit maps and registers. The earlier RJ45 panel-cable work is in [`docs/neo-top-panel.md`](docs/neo-top-panel.md).
+See [`docs/neo-protocol.md`](docs/neo-protocol.md) for frame structures, controller broadcasts, read and write commands with expected replies, bit maps and registers. 
+See [`docs/neo-top-panel.md`](docs/neo-top-panel.md) for earlier RJ45 top panel bus analysis. This is incomplete because I pivoted to the easier JP18 integration. Also, the top panel held the bus down when it wasn't transmitting. So sharing it with an ESP32 was impossible without disconnecting the top panel completely, or an ugly hack like using relays or some such to disconnect the top panel momentarily while the ESP transmits.
