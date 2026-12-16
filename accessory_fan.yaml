@@ -1,0 +1,69 @@
+# accessory_fan.yaml - the multispeed fan controls (used when show_jet1_as_multispeed_fan is "true").
+# Needs accessory.yaml (state, goto script). See the comments there for how the variables work.
+
+interval:
+  # Once a second: make the fan show the REAL state from the status frame. The fan is told what to do by
+  # Home Assistant, which would otherwise leave it showing the requested state if the spa ignores the request.
+  - interval: 1s
+    then:
+      - lambda: |-
+          const int st = id(${id}_state);
+          if (st < 0 || st > 2) return;
+          // STEPS 2/3: fan speeds: off 0, low = speed 1 of 2 (50 %), high = speed 2 of 2 (100 %)
+          const bool on = st > 0;
+          const int speed = st;
+          auto *f = id(${id}_fan);
+          if (f->state != on || f->speed != speed) {
+            f->state = on;
+            f->speed = speed;
+            f->publish_state();
+          }
+
+fan:
+  - platform: template
+    # What it does: ${name} as a fan: 0 % off, 50 % low, 100 % high. Shows the real state.
+    name: "${name} Fan"
+    id: ${id}_fan
+    speed_count: 2        # two speeds = the slider has 3 stops: Off (0 %), Low (50 %), High (100 %)
+    restore_mode: NO_RESTORE
+    on_turn_on:
+      - lambda: |-
+          id(${id}_goto)->execute(1);
+    on_turn_off:
+      - lambda: |-
+          id(${id}_goto)->execute(0);
+    on_speed_set:
+      # Speed 1 (50 %) is Low, speed 2 (100 %) is High. The fan always shows the real state.
+      - lambda: |-
+          // STEPS 3/3
+          id(${id}_goto)->execute(x <= 0 ? 0 : (x >= 2 ? 2 : 1));
+
+switch:
+  - platform: template
+    # What it does: ${name} Low: on while the spa is at Low (the spa also runs Low by itself). Turn on = Low, off = Off.
+    name: "${name} Low"
+    id: ${id}_low_switch
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    lambda: |-
+      if (!id(bus_ok)) return {};
+      return id(${id}_state) == 1;
+    turn_on_action:
+      - lambda: id(${id}_goto)->execute(1);
+    turn_off_action:
+      - lambda: |-
+          if (id(${id}_state) == 1) id(${id}_goto)->execute(0);
+
+  - platform: template
+    # What it does: ${name} High: on while the spa is at High. Turn on = High, off = Off.
+    name: "${name} High"
+    id: ${id}_high_switch
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    lambda: |-
+      if (!id(bus_ok)) return {};
+      return id(${id}_state) == 2;
+    turn_on_action:
+      - lambda: id(${id}_goto)->execute(2);
+    turn_off_action:
+      - lambda: |-
+          if (id(${id}_state) == 2) id(${id}_goto)->execute(0);
+

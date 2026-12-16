@@ -1,11 +1,12 @@
-// Human-readable descriptions of NEO bus frames, for the log.
-// Protocol notes: docs/neo-protocol.md. Used by esphome-neo-spa.yaml.
+// neo_frame_text.h - plain-English text for RS-485 frames, for the ESP log. LOG TEXT ONLY: it changes no behaviour,
+// so the calls can be removed without affecting entities or alarms. Protocol notes: docs/neo-protocol.md.
 #pragma once
 #include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <map>
 
 struct NeoState {
   bool light, jet1_low, jet1_high, jet2, celsius;
@@ -55,7 +56,8 @@ static std::string neo_value_text(int reg, const std::string &hex, bool celsius)
   int v = (int) strtol(hex.substr(0, 2).c_str(), NULL, 16);
   char b[64];
   if (hex.size() == 2) {
-    if (reg == 0x5D) return v == 0 ? "Normal" : v == 1 ? "Energy Saving" : v == 2 ? "Vacation" : hex;
+    if (reg == 0x59) { snprintf(b, sizeof(b), "%d min", v); return b; }
+    if (reg == 0x5D) return v == 0 ? "Normal" : v == 1 ? "Economy" : v == 2 ? "Vacation" : hex;
     if (reg == 0x73) return v ? "Celsius" : "Fahrenheit";
     if (reg == 0x86) return v == 0 ? "Off" : v == 1 ? "Panel" : v == 2 ? "Temp" : v == 3 ? "Menu" : hex;
     if (reg == 0x5C) return v ? "24-hour" : "12-hour";
@@ -78,8 +80,24 @@ static std::string neo_value_text(int reg, const std::string &hex, bool celsius)
   return hex;
 }
 
+// setting name and value for the read-back lines ("Change confirmed: Energy interval = 45 min")
+static std::string neo_setting_name(int reg) {
+  const char *n = neo_reg_name(reg);
+  char b[24];
+  if (!n) { snprintf(b, sizeof(b), "Register 0x%02X", reg); return b; }
+  std::string s = n;
+  s[0] = (char) toupper((unsigned char) s[0]);
+  return s;
+}
+
+static std::string neo_byte_text(int reg, int val, bool celsius) {
+  char h[4];
+  snprintf(h, sizeof(h), "%02X", val & 0xFF);
+  return neo_value_text(reg, h, celsius);
+}
+
 // tx = we are sending it; st = current state (for "turning X on/off")
-static std::string neo_describe(const std::string &frame, bool tx, const NeoState &st) {
+static std::string neo_frame_text(const std::string &frame, bool tx, const NeoState &st) {
   std::vector<std::string> f = neo_fields(frame);
   if (f.empty()) return "Frame";
   const std::string &t = f[0];
@@ -103,7 +121,7 @@ static std::string neo_describe(const std::string &frame, bool tx, const NeoStat
   if (t == "$S4" && f.size() >= 3) {
     int v = atoi(f[2].c_str());
     snprintf(b, sizeof(b), "%s heat mode to %s", tx ? "Setting" : "Request: set",
-             v == 0 ? "Normal" : v == 1 ? "Energy Saving" : "Vacation");
+             v == 0 ? "Normal" : v == 1 ? "Economy" : "Vacation");
     return b;
   }
   if (t == "$S5" && f.size() >= 9) {
@@ -141,21 +159,4 @@ static std::string neo_describe(const std::string &frame, bool tx, const NeoStat
   if (t == "$F1") return "F1 (seen around WiFi pairing)";
   if (t == "$H3") return "H3 (Unknown; seen before a status burst)";
   return "Unrecognised frame";
-}
-
-// True while a 5-byte schedule (days mask, start hh mm, length hh mm; BCD) is running.
-// Day mask bit 0 = Sunday. A run that starts late in the day can carry past midnight.
-template <typename T>
-static bool neo_sched_active(const uint8_t *regs, int reg, const T &now) {
-  if (!now.is_valid()) return false;
-  auto bcd = [](uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); };
-  int days = regs[reg], start = bcd(regs[reg + 1]) * 60 + bcd(regs[reg + 2]);
-  int len = bcd(regs[reg + 3]) * 60 + bcd(regs[reg + 4]);
-  if (len <= 0) return false;
-  int dow = now.day_of_week - 1;            // ESPHome: 1 = Sunday
-  int mins = now.hour * 60 + now.minute;
-  if ((days >> dow) & 1 && mins >= start && mins < start + len) return true;
-  int yday = (dow + 6) % 7;                 // yesterday's run carrying past midnight
-  if ((days >> yday) & 1 && start + len > 1440 && mins < start + len - 1440) return true;
-  return false;
 }

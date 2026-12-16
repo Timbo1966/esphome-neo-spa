@@ -1,0 +1,71 @@
+# esphome-neo-spa.yaml.sample - a starting point for YOUR device file (the "wrapper").
+#
+# Copy this to your ESPHome config folder under your own name (for example hot-tub.yaml) and change every
+# line marked  <-- CHANGE.  The wrapper holds only what is specific to your install: names, secrets, WiFi.
+# All the firmware lives in esphome-neo-core.yaml, which the "packages:" section below pulls in.
+# The author's own wrapper is NOT in this repository (it contains keys and passwords).
+#
+# Secrets: every secret below is a "!secret name". Put the real values in the "secrets.yaml" next to your
+# wrapper. Never put keys or passwords in this file or commit them.
+
+substitutions:
+  name: neo-hot-tub            # <-- CHANGE: device name on your network (lowercase, dashes, no spaces)
+  friendly_name: Hot Tub       # <-- CHANGE: prefix of the entity names in Home Assistant
+  log_level: INFO              # starting log level (ERROR / WARN / INFO / DEBUG); DEBUG logs every raw frame.
+                               # It can be changed later from the "Log Level" select and is remembered.
+
+  # Jet 1 in Home Assistant: ONE on/off switch ("false", default) or a multispeed fan with
+  # Low / High switches instead ("true"). Never both. Compile-time: change, recompile, flash.
+  show_jet1_as_multispeed_fan: "false"
+
+  # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
+  # pipe_temp_sensor: "sensor.spa_pipe_temperature"
+
+  # Any other setting in the substitutions block at the top of esphome-neo-core.yaml can be overridden here
+  # the same way (pins, timings, thresholds, the Jet 2 key). Examples:
+  # rs485_tx: "7"
+  # rs485_rx: "6"
+  # rs485_en: "5"
+  # jet2_key: "0x08"
+
+# ---------------------------------------------------------------------------------------------------------
+# Where the firmware comes from. Use ONE of the two options.
+# ---------------------------------------------------------------------------------------------------------
+packages:
+  # Option 1 (remote): ESPHome downloads the repository into <config>/.esphome/packages/ by itself.
+  waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # @main = newest; use a tag to pin a version
+  # To control how often ESPHome re-checks GitHub for changes, use the long form instead of the line above:
+  # waterway_neo:
+  #   url: https://github.com/Timbo1966/esphome-neo-spa
+  #   files: [esphome-neo-core.yaml]
+  #   ref: main
+  #   refresh: 1d
+
+  # Option 2 (local): you cloned the repository to <config>/esphome-neo-spa/ . Comment out Option 1 and use:
+  # waterway_neo: !include esphome-neo-spa/esphome-neo-core.yaml
+
+# ---------------------------------------------------------------------------------------------------------
+# Connection to Home Assistant, over the air updates and WiFi.
+# ---------------------------------------------------------------------------------------------------------
+api:
+  encryption:
+    key: !secret hot_tub_api_key       # <-- CHANGE: name of the secret holding your API key
+                                       #     (create one with: esphome wizard, or any 32-byte base64 string)
+
+ota:
+  - platform: esphome
+    encryption: {}                     # over-the-air updates are encrypted with the same key as the api above
+                                       # (no separate OTA password needed). Older ESPHome versions need
+                                       # "password: !secret hot_tub_ota_password" here instead.
+
+wifi:
+  ssid: !secret wifi_ssid              # <-- CHANGE: your WiFi name secret
+  password: !secret wifi_password      # <-- CHANGE: your WiFi password secret
+  ap:                                  # fallback hotspot if WiFi fails
+    ssid: "${friendly_name} Fallback"
+    password: !secret hot_tub_ap_password    # <-- CHANGE: name of the fallback hotspot password secret
+  # use_address: 192.168.1.50          # <-- only if ESPHome cannot find the board by name (another network,
+  #                                    #     a cloud server, some Docker setups): give the board a fixed
+  #                                    #     address on your router and put it here.
+
+captive_portal:

@@ -1,0 +1,2822 @@
+# Waterway NEO spa controller on the JP18 "WiFi" RS485 port.
+# Protocol notes: docs/neo-protocol.md. Hardware: README.md.
+#
+# This file is the shared logic. Your own small YAML pulls it in with `packages:` and
+# adds what differs per install: wifi, api key, ota, use_address, name. See README.md.
+#
+# Framing: 9600 8N1, $<TYPE>,<fields>,!,AA,55<CR>  (AA,55 is constant)
+#
+# Logging: the firmware is built with DEBUG compiled in and starts at INFO (log_level below).
+#   INFO  only changes:  RX: Status update: Temp changed to 103.0F / TX: Setting temperature to 104 F
+#   DEBUG one line per frame: raw frame | decoded text (what changed), polls and reads too.
+# Change the level at run time with the "Log Level" select in Home Assistant; it is remembered across reboots.
+# Nothing here is stored by Home Assistant: logs are only streamed to whoever is watching.
+
+substitutions:
+  name: neo-hot-tub
+  friendly_name: Hot Tub
+
+  # ---- HARDWARE ----
+  # ESP32 to RS485 pins (I used AtomS3 Lite and a MAX3485 board with hardware control)
+  # The board's TXD/RXD labels are from the ESP's side.
+  rs485_tx: GPIO7
+  rs485_rx: GPIO6
+  rs485_en: GPIO5          # board EN (DE + /RE tied): high = transmit
+
+  # ---- logging ----
+  log_level: INFO          # level at the first boot after a flash: ERROR, WARN, INFO or DEBUG (after that the Log Level select is remembered)
+
+  # ---- climate (degF) ----
+  temp_min:  "60"
+  temp_max:  "104"         # the panel enforces 104
+  temp_step: "1"
+
+  # ---- polling (seconds) ----
+  status_poll_s:   "5"     # ask for status ($G0) when none arrived for this long
+  setpoint_poll_s: "60"    # ask for the setpoint ($G7) and the status ($G0) once a minute, whatever else arrived
+  clock_poll_s:    "300"   # ask for the spa clock ($G2)
+  settings_read_s: "600"   # read all settings, 0x3C-0x8B ($A4, 8 reads); also 15 s after start-up
+  read_timeout_ms: "1000"  # give up on a register read reply after this (replies seen: 40-400 ms)
+  startup_read_s:  "15"    # first full read, this long after the ESP32 starts
+  cmd_gap_ms:      "300"   # wait this long after a command before sending the next frame
+  bus_offline_s:   "30"    # Bus Active turns off after this long with no frames; the spa's
+                           # live values then show "unknown" in HA instead of going stale
+  clock_check_s:   "3600"  # compare the spa clock with HA's time; reset it if it drifted
+  clock_drift_s:   "60"    # ...by at least this much
+
+  # ---- timing and thresholds (every tunable lives in this block) ----
+  key_check_ms:    "6000"  # Commands Ignored: check a Jet/Light key press this long after the LAST press
+  key_gap_ms:      "700"   # minimum time between two Jet/Light key presses sent by the ESP32
+  write_verify_timeout_ms: "15000"  # a write whose read-back has not arrived after this is reported "not confirmed"
+  learn_poll_s:    "2"     # Learning Mode: ask the spa for status this often
+  # Learning Mode ignores these bits of each $G0 field (fields 0-7: type, 0, mode, pumps, light/ozone, heater/option,
+  # water temp, filter), because they change on their own. field 4: 0x40 ozone. field 5: 0x80 heater low stage, 0x40 at
+  # temperature. field 6: water temperature (all). field 7: filter cycles, Energy Interval run, heater high (all).
+  # Clock ($G2) frames are ignored too.
+  learn_ignore_masks: "0x00,0x00,0x00,0x00,0x40,0xC0,0xFF,0xFF"
+  write_verify_delay_ms: "1000"     # read back a write this long after it was sent
+  unknown_bits_s:  "60"    # Unknown Status Bits stays on this long after an undocumented bit was seen
+  heater_no_pump_s: "60"   # Heating Without Pump: heater on this long with no pump running
+  recirc_fail_s:   "60"    # Recirculation Failure: no pump this long after priming ended, or during a filter cycle / Energy Interval run
+  freeze_warn_f:  "55"     # Freeze Warning turns on when the water reads below this (degrees F)
+  freeze_clear_f: "57"     # ... and off again at or above this (a little higher, so it does not flap)
+  high_water_temp_f:      "106"    # High Water Temperature turns on when the water reads above this (degrees F); off again at 1 F below
+  # ---- Hot Tub Alarm: which alarms count (true = included) ----
+  # Critical: Heater Overheat (Probable), Heating Without Pump, Freeze Warning, High Water Temperature.  Reminder (lowest): Filter Change Required.  Warning: the others.
+  alarm_include_heater_overheat: "true"
+  alarm_include_heating_no_pump: "true"
+  alarm_include_freeze:          "true"
+  alarm_include_high_water_temp:         "true"
+  alarm_include_not_responding:  "true"   # the spa sent nothing for bus_offline_s
+  alarm_include_cmds_ignored:    "true"
+  alarm_include_recirc_failure:  "true"
+  alarm_include_filter_failure:  "true"
+  alarm_include_unknown_bits:    "true"
+  alarm_include_filter_change:   "true"   # level Reminder
+  filter_fail_s:   "120"   # Filter Cycle Failure: a filter cycle should be running but the status says none, for this long
+  ack_ok_s:        "10"    # Last Command Acked turns off this long after the last acknowledgement
+  warn_ratelimit_s: "60"   # repeat the same "register read timed out / frame dropped" warning at most this often
+  energy_interval_suggested_min: "30"  # the owner's wanted Energy Interval (the spa shipped at 240 = 4 h); shown only if the command is set back to UNCONFIRMED
+  # Energy Interval write command (confirmed by the owner 2026-12-15): one register, 0x59, value in minutes as hex.
+  # %02X is replaced by the minutes. Set it to 'UNCONFIRMED' to make the number log "PRETEND WRITE" and send nothing.
+  energy_interval_command: '\044A9,1,01,59,%02X,!,AA,55'
+  # Factory reset command. While this says UNCONFIRMED the "Reset To Factory Default" button only logs
+  # "PRETEND WRITE" and sends nothing. Do NOT fill this in until the real frame has been captured from the app or
+  # the panel (the app's Reset is probably `$I0,0`, seen but never tested; unknown). A reset wipes ALL spa settings.
+  factory_reset_command: 'UNCONFIRMED'
+
+  factory_confirm_s: "30"             # Confirm Factory Reset switch turns itself off after this many seconds
+
+  # ---- pipe freeze protection (see pipe_freeze.yaml) ----
+  # A Home Assistant temperature sensor on the spa's pipes, in degrees F. Empty = feature not built.
+  # Set it in your own YAML. Compile-time only: change it, recompile and flash.
+  pipe_temp_sensor: ""
+  pipe_package: ${ 'pipe_freeze.yaml' if pipe_temp_sensor else 'pipe_freeze_off.yaml' }
+  pipe_freeze_default_f: "50"      # Pipe Freeze Trigger before you set it (HA remembers your value)
+  pipe_freeze_cooldown_min: "5"    # after Jet 1 stops, wait this long before starting it again
+
+  # ---- filter change reminder ----
+  filter_change_default_days: "180"   # Filter Change Frequency before you set it (HA remembers your value)
+
+  # ---- sending to Home Assistant ----
+  entity_refresh_s: "1"    # how often (s) the number/date-time entities look at the register copy; they send to HA only on change or every refresh_s
+  refresh_s:       "60"    # entities send on change, and at least this often anyway
+  wifi_delta_db:   "4"     # WiFi Signal is sent only when it moves this much
+
+  # ---- tub options ----
+  serenity_minutes: "30"   # "Serenity" switch: 5-240 min (recirculation, heater and Jet 2 off)
+  # ---- Jet 1 accessory (see accessory.yaml for what these mean and how to find them for another spa) ----
+  # Jet 1 as ONE multispeed fan (Off/Low/High + Low/High switches + state text) instead of ONE on/off switch.
+  # "false" (default): Jet 1 is a single switch (means High: on only at High; Low is the "Recirculation Active" sensor; turning it on presses the key until High is reached).
+  # "true": Jet 1 Fan, Jet 1 Low and Jet 1 High are created and the Jet 1 switch is NOT (it would be redundant).
+  # Compile-time only: change it, recompile and flash.
+  show_jet1_as_multispeed_fan: "false"
+  jet1_package: ${ 'accessory_fan.yaml' if show_jet1_as_multispeed_fan == 'true' else 'accessory_switch.yaml' }
+  jet1_panel_button: "0x00"      # panel key code sent to step Jet 1 (off -> low -> high -> off)
+  jet1_status_field: "3"         # which field of the $G0 status frame holds Jet 1 (field numbers: see accessory.yaml)
+  jet1_status_bitmask: "0x03"    # which bits of that field: 00 off, 01 low, 02 high
+  jet2_key: "0x08"         # key for Jet 2: 08 = Option output (tested tub), 01 = Jet 2 key
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - neo_frame_text.h
+    - neo_schedule.h      
+  on_boot:
+    - priority: 600
+      then:
+        - logger.log:
+            level: INFO
+            tag: spa
+            format: "NEO spa firmware started"
+    # After everything is set up: apply the Log Level remembered from before the reboot.
+    - priority: -100
+      then:
+        - lambda: |-
+            // options order: 0 ERROR, 1 WARN, 2 INFO, 3 DEBUG
+            auto idx = id(log_level_select).active_index();
+            static const int levels[4] = {ESPHOME_LOG_LEVEL_ERROR, ESPHOME_LOG_LEVEL_WARN,
+                                          ESPHOME_LOG_LEVEL_INFO, ESPHOME_LOG_LEVEL_DEBUG};
+            static const char *const names[4] = {"ERROR", "WARN", "INFO", "DEBUG"};
+            if (idx.has_value() && *idx < 4) {
+              logger::global_logger->set_log_level(levels[*idx]);
+              // INFO (owner, 2026-12-16), so hidden when the level is WARN or ERROR. The select is saved in flash (restore_value), so this is the
+              // level from before the reboot, or the log_level default on the first boot after a flash.
+              ESP_LOGI("spa", "Log level at boot: %s (saved setting, or the log_level default if none was saved)", names[*idx]);
+            }
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: ESP32S3
+  framework:
+    type: arduino
+
+# ---------------------------------------------------------------------
+#  Per-install settings: put these in your own YAML (see README.md),
+#  not here. Shown for reference only.
+# ---------------------------------------------------------------------
+# api:
+#   encryption:
+#     key: !secret hot_tub_api_key
+#
+# ota:
+#   - platform: esphome
+#     encryption: {}             # reuses the api key above
+#
+# wifi:
+#   ssid: !secret wifi_ssid
+#   password: !secret wifi_password
+#   ap: {}                       # fallback hotspot if WiFi fails
+#   # use_address: 192.168.1.50  # only if ESPHome can't find the board by name
+#
+# captive_portal:
+
+api:
+  # Logs streamed over the API start only after the ESP32 has booted, so the boot line above is easy to miss:
+  # say the level again whenever a client (HA, the ESPHome log viewer, the capture script) connects.
+  on_client_connected:
+    - lambda: |-
+        ESP_LOGI("spa", "Log level now: %s", std::string(id(log_level_select).current_option()).c_str());
+  actions:
+    # Diagnostics: send any frame, e.g. frame "$G8,0" (",!,AA,55" is added).
+    - action: send_frame
+      variables:
+        frame: string
+      then:
+        - lambda: |-
+            if (frame.size() < 3 || frame[0] != '$' || frame.size() > 80) {
+              ESP_LOGW("spa", "send_frame: bad frame '%s'", frame.c_str());
+              return;
+            }
+            id(neo_send)->execute(frame + ",!,AA,55");
+    # Write registers in the controller's own form ($A9).
+    # offset = first register, data = hex bytes, e.g. offset 135 (0x87), data "7F23150830".
+    - action: write_registers
+      variables:
+        offset: int
+        data: string
+      then:
+        - lambda: |-
+            if (data.size() == 0 || data.size() % 2 || data.size() > 60) {
+              ESP_LOGW("spa", "write_registers: bad data '%s'", data.c_str());
+              return;
+            }
+            char f[100];
+            snprintf(f, sizeof(f), "\044A9,1,%02X,%02X,%s,!,AA,55",
+                     (int)(data.size() / 2), (int) offset, data.c_str());
+            id(neo_send)->execute(std::string(f));
+    # Filter cycle 1-4, in the app's form: $S5,1,F<n>,T,hh,mm,D,hh,mm then $T9 (days, 7F = every day)
+    - action: set_filter_cycle
+      variables:
+        cycle: int
+        start_hour: int
+        start_minute: int
+        duration_hours: int
+        duration_minutes: int
+      then:
+        - lambda: |-
+            if (cycle < 1 || cycle > 4) { ESP_LOGW("spa", "set_filter_cycle: cycle 1-4"); return; }
+            char f[64];
+            snprintf(f, sizeof(f), "\044S5,1,F%d,T,%02d,%02d,D,%02d,%02d,!,AA,55",
+                     (int) cycle, (int) start_hour, (int) start_minute, (int) duration_hours, (int) duration_minutes);
+            id(neo_send)->execute(std::string(f));
+            snprintf(f, sizeof(f), "\044T9,1,%02X,7F,!,AA,55", (int) (cycle - 1));
+            id(neo_send)->execute(std::string(f));
+    # No Heat / Silent time: 5 registers (days mask, hh, mm, dur hh, dur mm in BCD), $A9 write.
+    # The days mask is kept as the spa has it.
+    - action: set_no_heat_time
+      variables:
+        start_hour: int
+        start_minute: int
+        duration_hours: int
+        duration_minutes: int
+      then:
+        - lambda: |-
+            int mask = id(regs_valid) ? id(regs)[0x87] : 0x7F;
+            char f[64];
+            snprintf(f, sizeof(f), "\044A9,1,05,87,%02X%02d%02d%02d%02d,!,AA,55",
+                     mask, (int) start_hour, (int) start_minute, (int) duration_hours, (int) duration_minutes);
+            id(neo_send)->execute(std::string(f));
+    - action: set_silent_time
+      variables:
+        start_hour: int
+        start_minute: int
+        duration_hours: int
+        duration_minutes: int
+      then:
+        - lambda: |-
+            int mask = id(regs_valid) ? id(regs)[0x54] : 0x7F;
+            char f[64];
+            snprintf(f, sizeof(f), "\044A9,1,05,54,%02X%02d%02d%02d%02d,!,AA,55",
+                     mask, (int) start_hour, (int) start_minute, (int) duration_hours, (int) duration_minutes);
+            id(neo_send)->execute(std::string(f));
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+logger:
+  level: DEBUG              # most detail that can be turned on at run time
+  initial_level: ${log_level}
+  logs:
+    # ESPHome's own "sending state" lines for every entity update
+    sensor:         WARN
+    binary_sensor:  WARN
+    text_sensor:    WARN
+    climate:        WARN
+    select:         WARN
+    switch:         WARN
+
+uart:
+  id: spa_bus
+  rx_pin: ${rs485_rx}
+  tx_pin: ${rs485_tx}
+  flow_control_pin: ${rs485_en}
+  baud_rate: 9600
+
+# Accessories defined with the reusable template in accessory.yaml (fan + Low/High switches + state text).
+# To add another cycle accessory (a second 2-speed pump, a blower...) copy this block, change the vars.
+packages:
+  jet1_core: !include
+    file: accessory.yaml    # state tracking, goto script
+    vars:
+      id: jet1
+      name: "Jet 1"
+      panel_button: ${jet1_panel_button}
+      status_field: ${jet1_status_field}
+      status_bitmask: ${jet1_status_bitmask}
+  jet1_controls: !include
+    file: ${jet1_package}   # accessory_fan.yaml or accessory_switch.yaml, see show_jet1_as_multispeed_fan
+    vars:
+      id: jet1
+      name: "Jet 1"
+      panel_button: ${jet1_panel_button}
+      status_field: ${jet1_status_field}
+      status_bitmask: ${jet1_status_bitmask}
+  pipe_freeze: !include
+    file: ${pipe_package}   # pipe freeze protection, only when pipe_temp_sensor is set
+
+globals:
+  - id: bus_ok           # the spa answered within bus_offline_s
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: last_g0_ms       # when the last status frame arrived
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # ---- housekeeping ----
+  - id: packet_count
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: bad_packet_count
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: unknown_msg_count
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: last_packet_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_spa_boot_epoch  # kept in flash, so it survives an ESP32 restart
+    type: uint32_t
+    restore_value: yes
+    initial_value: '0'
+  - id: spa_boot_seen_ms     # spa reboot noticed at this millis(), waiting for the time from HA
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_ack_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: tx_count
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: tx_queue
+    type: std::vector<std::string>
+    restore_value: no
+  # Always read after a write: registers a write should have set, checked against the read-back
+  - id: wb_reg
+    type: std::vector<int>
+    restore_value: no
+  - id: wb_val
+    type: std::vector<int>
+    restore_value: no
+  - id: wb_ms
+    type: std::vector<uint32_t>
+    restore_value: no
+  - id: rb_from_a4         # the reply being decoded is a $A4 read reply (not an $A7 announcement)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: last_rx_byte_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_tx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # ---- G0 live status ----
+  - id: current_temp
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+  - id: option_on        # 'Option' output (Jet 2 on this tub): bit 0x01 of $G0 field 5
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: lights_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: heating
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: heater_stage       # 0 off, 1 low (start-up, 110 V, one bar), 2 high (220 V, three bars)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: at_setpoint
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: pump_recirc
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: pump1
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: pump2
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: ozone_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: serenity
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: priming
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: filter_cycle
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: mand_recirc        # $G0 <filter> bit 3: the spa's 60 s Energy Interval run (was called mandatory recirculation; was read as filter cycle 4)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  # fault detectors (Dec 12): see the sensor "Commands Ignored"
+  - id: key_ms             # millis() of the last key press (jet/light) still waiting to be checked, 0 = none
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: key_snap           # pump/light/option flags before that key press
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: key_fails          # consecutive key presses that changed nothing
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: g0_raw             # raw value of each field of the last $G0 status frame (index = field number, see accessory.yaml)
+    type: int[16]
+    restore_value: no
+  - id: learn_session      # counts Learning Mode starts, so each one starts with a fresh baseline
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: learn_poll_type    # the status request Learning Mode just sent ($G0 or $G7), empty once answered
+    type: std::string
+    restore_value: no
+  - id: learn_poll_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+  - id: learn_on           # Learning Mode: log new and changed frames, send only the status request (always off after a reboot)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: f2_raw
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: unk_bits_ms        # millis() when an undocumented $G0 bit was last seen set (0 = never)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # ---- G2 spa clock ----
+  - id: spa_year
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_month
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_day
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_f5
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_hour
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_minute
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_second
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: spa_clock_ms       # when the spa clock above was read
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # ---- registers ----
+  - id: setpoint
+    type: float
+    restore_value: yes
+    initial_value: '0'
+  - id: celsius_mode
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: heat_mode
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: language
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: clock_24h
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: rotate_view
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: lock_mode          # register 0x86: 0 off, 1 panel, 2 temp, 3 menu; -1 = not read yet
+    type: int
+    restore_value: no
+    initial_value: '-1'
+  - id: energy_interval
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: timeout_pump_high
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: timeout_pump_low
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: timeout_light
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: reg_48
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: reg_52
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: reg_53
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: reboot_counter       # register 0x43, a counter of unknown meaning (not a boot counter)
+    type: int
+    restore_value: yes
+    initial_value: '0'
+
+
+  # ---- raw register file ----
+  - id: regs
+    type: uint8_t[192]
+    restore_value: no
+  - id: regs_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # ---- settings reads ($A4 register reads, $G8/$G9 fallback) ----
+  # The $A4 reply carries no address, so only one read is ever outstanding: remember the
+  # start and length of the last request (ours when queued, or the WiFi module's on the bus)
+  # and accept a reply only while it is outstanding and the length matches.
+  - id: a4_start           # first register of the outstanding read, -1 = none outstanding
+    type: int
+    restore_value: no
+    initial_value: '-1'
+  - id: a4_count           # registers asked for by the outstanding read
+    type: int
+    restore_value: no
+    initial_value: '10'
+  - id: a4_ext             # the outstanding read came from HA (send_frame): log its reply at INFO
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: a4_req_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: a4_next_ms         # no new read before this (after a timeout, let a late reply pass first)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: a4_timeouts        # reads with no reply within read_timeout_ms
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: a4_dropped         # replies dropped: none outstanding, or the wrong length
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: a4_replies         # $A4 replies decoded since start-up (0 = fall back to $G8/$G9)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: read_queue         # settings reads waiting, sent one at a time (a "#" prefix = from HA)
+    type: std::vector<std::string>
+    restore_value: no
+  - id: startup_read_done
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: control_on         # master switch: when false the ESP32 never transmits (listen only)
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+
+  # ---- auto clock sync ----
+  - id: clock_sync_enabled
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+  - id: clock_sync_pending
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: clock_sync_due_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # ---- climate <-> bus sync ----
+  # Last setpoint (degC, the climate component's internal unit) that is
+  # known to match the spa, either sent by us or read from the bus.
+  # NAN until the first climate state after boot, which is never sent.
+
+# =====================================================================
+#  Transmit
+# =====================================================================
+#  neo_send only queues a frame. The receive loop sends it once the bus
+#  has been quiet for 10 ms and no frame is half-received, so we don't
+#  talk over the controller. No dummy byte: that was a MAX13487E fix.
+
+script:
+  - id: factory_confirm_timeout   # turns Confirm Factory Reset off again after factory_confirm_s
+    mode: restart
+    then:
+      - delay: ${factory_confirm_s}s
+      - switch.turn_off: factory_confirm
+  - id: neo_send
+    parameters:
+      frame: string
+    then:
+      - lambda: |-
+          if (!id(control_on)) {
+            ESP_LOGW("spa", "Hot tub control is off, not sending: %s", frame.c_str());
+            return;
+          }
+          // Learning Mode: listen only. Routine polls and reads are dropped silently, anything else is logged.
+          if (id(learn_on)) {
+            if (frame.rfind("\044G", 0) != 0 && frame.rfind("\044A4,", 0) != 0)
+              ESP_LOGI("learn", "LEARN MODE: Not sending: %s", frame.c_str());
+            return;
+          }
+          // register reads (e.g. send_frame "A4,0,0A,50") wait their turn in the read queue,
+          // behind the firmware's own, so only one is ever outstanding
+          if (frame.rfind("\044A4,0,", 0) == 0) {
+            if (id(read_queue).size() >= 64) {
+              ESP_LOGW("spa", "Read queue full, dropping: %s", frame.c_str());
+              return;
+            }
+            id(read_queue).push_back("#" + frame);
+            return;
+          }
+          if (id(tx_queue).size() >= 16) {
+            ESP_LOGW("spa", "TX queue full, dropping: %s", frame.c_str());
+            return;
+          }
+          id(tx_queue).push_back(frame);
+
+  # Learning Mode receiver: logs each new or changed frame in full (INFO, tag "learn", hidden if Log Level is WARN or ERROR) and
+  # what changed against the previous frame of the same type, field by field (hex before -> after, and the
+  # bits that flipped). If "Learn Note" holds text (e.g. "panel Jet 1"), it also prints what changed the
+  # last time something was seen under that same note. While Learning Mode is on only the status request is sent.
+  - id: neo_learn_rx
+    mode: queued
+    max_runs: 20
+    parameters:
+      frame: string
+    then:
+      - lambda: |-
+          static std::map<std::string, std::vector<std::string>> last_by_type;
+          static std::map<std::string, std::string> last_diff_by_note;
+          std::vector<std::string> t;
+          size_t st = 0;
+          while (true) {
+            size_t c = frame.find(',', st);
+            if (c == std::string::npos) { t.push_back(frame.substr(st)); break; }
+            t.push_back(frame.substr(st, c - st));
+            st = c + 1;
+          }
+          const std::string type = t.empty() ? std::string("?") : t[0];
+          if (type == "\044G2") return;   // clock: changes on its own
+          static int session = 0;
+          if (session != id(learn_session)) { session = id(learn_session); last_by_type.clear(); }   // fresh baseline
+          // a reply to our own status request is something we "noticed"; anything else the spa sent by itself
+          const bool polled = type == id(learn_poll_type) && millis() - id(learn_poll_ms) < 600;
+          if (polled) id(learn_poll_type) = "";
+          // register announcements are only compared with the same register
+          const std::string key = (type == "\044A7" && t.size() > 3) ? type + "," + t[3] : type;
+          auto it = last_by_type.find(key);
+          if (it == last_by_type.end()) {
+            ESP_LOGI("learn", "LEARN MODE: Full message: %s", frame.c_str());
+          } else {
+            static const uint8_t ignore[8] = {${learn_ignore_masks}};
+            const bool g0 = type == "\044G0";
+            const std::vector<std::string> &o = it->second;
+            const std::string note = id(learn_note_text).state;
+            std::string summary;
+            std::vector<std::string> lines;
+            const size_t n = t.size() > o.size() ? t.size() : o.size();
+            for (size_t i = 1; i < n; i++) {
+              if (g0 && (i < 2 || i > 7)) continue;
+              const std::string a = i < o.size() ? o[i] : std::string("-");
+              const std::string b = i < t.size() ? t[i] : std::string("-");
+              if (a == b) continue;
+              char *ea = NULL, *eb = NULL;
+              const long va = strtol(a.c_str(), &ea, 16), vb = strtol(b.c_str(), &eb, 16);
+              const bool byte_field = !a.empty() && !b.empty() && a.size() <= 2 && b.size() <= 2 && *ea == '\0' && *eb == '\0';
+              int mask = byte_field ? (int) (va ^ vb) : -1;
+              if (g0 && byte_field) { mask &= ~ignore[i] & 0xFF; if (mask == 0) continue; }
+              char part[128];
+              int len = snprintf(part, sizeof(part), "field %d changed from %s to %s.", (int) i, a.c_str(), b.c_str());
+              if (mask >= 0 && len < (int) sizeof(part)) snprintf(part + len, sizeof(part) - len, " Bits changed: 0x%02X", mask);
+              lines.push_back(part);
+              summary += std::string(summary.empty() ? "" : "; ") + part;
+            }
+            if (!lines.empty()) {
+              ESP_LOGI("learn", "LEARN MODE: Full message: %s", frame.c_str());
+              for (auto &l : lines) {
+                if (polled)
+                  ESP_LOGI("learn", "LEARN MODE: Noticed change in %s status, %s%s%s", type.c_str(), l.c_str(), note.empty() ? "" : "   note: ", note.c_str());
+                else
+                  ESP_LOGI("learn", "LEARN MODE: Received message: %s, %s%s%s", type.c_str(), l.c_str(), note.empty() ? "" : "   note: ", note.c_str());
+              }
+              if (!note.empty()) {
+                auto pd = last_diff_by_note.find(note);
+                if (pd != last_diff_by_note.end())
+                  ESP_LOGI("learn", "LEARN MODE: Last time with note '%s': %s", note.c_str(), pd->second.c_str());
+                else
+                  ESP_LOGI("learn", "LEARN MODE: First time with note '%s'", note.c_str());
+                last_diff_by_note[note] = summary;
+              }
+            }
+          }
+          last_by_type[key] = t;
+
+  # Panel/app key press: $A0,0,<key>. 07 light, 00 jet 1 (off/low/high), 08 option (jet 2)
+  - id: neo_key
+    mode: queued
+    parameters:
+      key: int
+    then:
+      - lambda: |-
+          // Remember the state just before THIS press and restart the 6 s timer: the check runs once,
+          // 6 s after the last press, and only that last press gets a verdict (earlier ones are superseded).
+          id(key_snap) = (id(pump_recirc) ? 1 : 0) | (id(pump1) ? 2 : 0) | (id(pump2) ? 4 : 0) |
+                         (id(option_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
+          id(key_ms) = millis() ? millis() : 1;
+          char f[32];
+          snprintf(f, sizeof(f), "\044A0,0,%02X,!,AA,55", key);
+          id(neo_send)->execute(std::string(f));
+      - delay: ${key_gap_ms}ms
+
+  # Filter cycle start and length ($S5). The days are left as they are.
+  - id: neo_set_filter
+    parameters:
+      cycle: int
+      start_hour: int
+      start_minute: int
+      dur_minutes: int
+    then:
+      - lambda: |-
+          if (cycle < 1 || cycle > 4 || !id(regs_valid)) return;
+          if (dur_minutes < 0) dur_minutes = 0;
+          if (dur_minutes > 1439) dur_minutes = 1439;
+          char f[64];
+          snprintf(f, sizeof(f), "\044S5,1,F%d,T,%02d,%02d,D,%02d,%02d,!,AA,55",
+                   cycle, start_hour, start_minute, dur_minutes / 60, dur_minutes % 60);
+          id(neo_send)->execute(std::string(f));
+
+  # No Heat / Silent Time start and length: 5 registers (days, hh, mm, dur hh, dur mm, BCD)
+  # written with $A9. The days are kept as the spa has them.
+  - id: neo_set_sched
+    parameters:
+      reg: int
+      start_hour: int
+      start_minute: int
+      dur_minutes: int
+    then:
+      - lambda: |-
+          if (!id(regs_valid)) return;
+          if (dur_minutes < 0) dur_minutes = 0;
+          if (dur_minutes > 1439) dur_minutes = 1439;
+          char f[64];
+          snprintf(f, sizeof(f), "\044A9,1,05,%02X,%02X%02d%02d%02d%02d,!,AA,55", reg,
+                   id(regs)[reg], start_hour, start_minute, dur_minutes / 60, dur_minutes % 60);
+          id(neo_send)->execute(std::string(f));
+
+  - id: neo_write_reg
+    parameters:
+      reg: int
+      val: int
+    then:
+      - lambda: |-
+          char f[48];
+          snprintf(f, sizeof(f), "\044A9,1,01,%02X,%02X,!,AA,55", reg, val);
+          id(neo_send)->execute(std::string(f));
+
+  # Setpoint request in the panel's own form, for the Command bus.
+  # The controller answers on the Status bus with $A7 ... 5E and the
+  # panel acks with $H6. Value is degF, or half-degrees in Celsius mode.
+  - id: neo_set_heat_mode   # 0 Normal, 1 Economy, 2 Vacation
+    parameters:
+      val: int
+    then:
+      - lambda: |-
+          if (id(regs_valid) && val == id(heat_mode)) return;   // already set: send nothing
+          char f[32];
+          snprintf(f, sizeof(f), "\044S4,0,%02X,!,AA,55", val);   // app form
+          id(neo_send)->execute(std::string(f));
+
+  - id: neo_set_setpoint
+    parameters:
+      val: int
+    then:
+      - lambda: |-
+          char f[32];
+          snprintf(f, sizeof(f), "\044S3,0,%02X,!,AA,55", val);
+          id(neo_send)->execute(std::string(f));
+
+  # ---- clock set attempts, unconfirmed on this pair ----
+  # Clock set in the app's exact form (seen working in the WiFi module capture).
+  # W is the day of week with Monday = 0; 9 means "not set" and is what we sent before.
+  - id: set_clock_a
+    then:
+      - lambda: |-
+          auto t = id(ha_time).now();
+          if (!t.is_valid()) { ESP_LOGW("spa", "No time yet"); return; }
+          int dow = (t.day_of_week + 5) % 7;   // ESPHome: 1 = Sunday
+          char f[80];
+          snprintf(f, sizeof(f),
+            "\044S6,1,D,%02d,%02d,%02d,W,%d,T,%02d,%02d,%02d,!,AA,55",
+            t.year % 100, t.month, t.day_of_month, dow,
+            t.hour, t.minute, t.second);
+          id(neo_send)->execute(std::string(f));
+
+# =====================================================================
+#  Receive loop
+# =====================================================================
+
+interval:
+  # Hot Tub Alarm: collect the active included alarms once a second and publish on change.
+  - interval: 1s
+    then:
+      - lambda: |-
+          std::string crit, warn, rem;
+          auto add = [](std::string &out, bool inc, bool on, const char *n) {
+            if (!inc || !on) return;
+            if (!out.empty()) out += ", ";
+            out += n;
+          };
+          add(crit, ${alarm_include_heater_overheat}, id(bs_heater_overheat).state, "Heater Overheat");
+          add(crit, ${alarm_include_heating_no_pump}, id(bs_potential_overheat).state, "Heating Without Pump");
+          add(crit, ${alarm_include_freeze}, id(bs_freeze_warning).state, "Freeze Warning");
+          add(crit, ${alarm_include_high_water_temp}, id(bs_high_water_temp).state, "High Water Temperature");
+          add(warn, ${alarm_include_not_responding}, !id(bus_ok), "Spa Not Responding");
+          add(warn, ${alarm_include_cmds_ignored}, id(bs_cmds_ignored).state, "Commands Ignored");
+          add(warn, ${alarm_include_recirc_failure}, id(bs_recirc_failure).state, "Recirculation Failure");
+          add(warn, ${alarm_include_filter_failure}, id(bs_filter_fail).state, "Filter Cycle Failure");
+          add(warn, ${alarm_include_unknown_bits}, id(bs_unknown_bits).state, "Unknown Status Bits");
+          add(rem, ${alarm_include_filter_change}, id(bs_filter_change).state, "Filter Change Required");
+          std::string names = crit;
+          if (!warn.empty()) { if (!names.empty()) names += ", "; names += warn; }
+          if (!rem.empty()) { if (!names.empty()) names += ", "; names += rem; }
+          const char *level = !crit.empty() ? "Critical" : !warn.empty() ? "Warning" : !rem.empty() ? "Reminder" : "None";
+          if (names.empty()) names = "None";
+          static bool first = true;
+          static std::string last_names, last_level;
+          if (first || names != last_names) id(ts_alarm_names).publish_state(names);
+          if (first || last_level != level) {
+            id(ts_alarm_level).publish_state(level);
+            id(bs_hot_tub_alarm).publish_state(std::string(level) != "None");
+          }
+          first = false; last_names = names; last_level = level;
+  # Climate card: heating status follows the real heater bit, preset follows the spa's heat mode. Checked once a second.
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto *c = id(neo_thermostat);
+          bool changed = false;
+          auto want = id(heater_stage) > 0 ? climate::CLIMATE_ACTION_HEATING : climate::CLIMATE_ACTION_IDLE;
+          if (c->action != want) { c->action = want; changed = true; }
+          const char *name = id(heat_mode) == 1 ? "Economy" : id(heat_mode) == 2 ? "Vacation" : "Normal";
+          if (!(c->get_custom_preset() == name)) { c->set_custom_preset(name); changed = true; }
+          if (changed) c->publish_state();
+  # Without the WiFi module the controller only sends status when asked.
+  # Ask every 5 s if no status frame arrived in that time; setpoint once a minute.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static uint32_t last_ask = 0;
+          const uint32_t period = ${status_poll_s} * 1000UL;
+          if (millis() - id(last_g0_ms) >= period && millis() - last_ask >= period) {
+            last_ask = millis();
+            id(neo_send)->execute(std::string("\044G0,0,!,AA,55"));
+          }
+  # Did the last key press change anything? Two in a row that did not = the spa is ignoring commands.
+  # Debounced: every key press restarts the 6 s timer, so this runs once, 6 s after the LAST press, and
+  # compares with the state captured just before that last press (a quick on-then-off counts as a change).
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(key_ms) == 0 || millis() - id(key_ms) < ${key_check_ms}UL) return;
+          int snap = (id(pump_recirc) ? 1 : 0) | (id(pump1) ? 2 : 0) | (id(pump2) ? 4 : 0) |
+                     (id(option_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
+          if (id(bus_ok)) {
+            if (snap == id(key_snap)) { id(key_fails)++; ESP_LOGW("spa", "Key press changed nothing (#%d in a row)", id(key_fails)); }
+            else id(key_fails) = 0;
+          }
+          id(key_ms) = 0;
+
+  - interval: ${setpoint_poll_s}s
+    then:
+      - lambda: |-
+          id(neo_send)->execute(std::string("\044G7,0,!,AA,55"));
+          // all status sensors (mode/priming, pumps, light, ozone, heater, filter cycles, temperature)
+          // once a minute even when the spa's own G0 waves are missed
+          id(neo_send)->execute(std::string("\044G0,0,!,AA,55"));
+  - interval: ${clock_poll_s}s
+    then:
+      - lambda: |-
+          // the controller only sends its clock when asked (or at boot)
+          id(neo_send)->execute(std::string("\044G2,0,!,AA,55"));
+
+  # Settings reads. The controller announces ($A7) setpoint, heat mode and units changes
+  # from anywhere, but NOT panel changes to filter cycles, and nothing at all if we were
+  # down or busy. So: one settings read (0x3C-0x8B, 8 reads) at start-up and every ${settings_read_s} s. Schedule
+  # changes made on the panel (filter cycles, Silent Time, No Heat Time) are NOT announced in full, so they
+  # show up at the next full read.
+  - interval: 1s
+    then:
+      - lambda: |-
+          // writes whose read-back never came: say so
+          for (size_t i = 0; i < id(wb_reg).size(); ) {
+            if (millis() - id(wb_ms)[i] > ${write_verify_timeout_ms}UL) {
+              ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, no reply from the spa (register 0x%02X)",
+                       neo_setting_name(id(wb_reg)[i]).c_str(), neo_byte_text(id(wb_reg)[i], id(wb_val)[i], id(celsius_mode)).c_str(), id(wb_reg)[i]);
+              id(wb_reg).erase(id(wb_reg).begin() + i);
+              id(wb_val).erase(id(wb_val).begin() + i);
+              id(wb_ms).erase(id(wb_ms).begin() + i);
+            } else i++;
+          }
+          static uint32_t last_full = 0;
+          const char *full[]  = {"3C", "46", "50", "5A", "64", "6E", "78", "82"};
+          // returns false while reads (ours or HA's) are still waiting: try again next second
+          auto queue = [&](const char *const *starts, int n) -> bool {
+            if (!id(read_queue).empty()) return false;
+            if (id(startup_read_done) && id(a4_replies) == 0) {
+              // A4 never answered: use the dedicated reads instead
+              ESP_LOGW("spa", "Register reads (\044A4) never answered: reading \044G8/\044G9 instead");
+              id(read_queue).push_back("\044G8,0,!,AA,55");
+              id(read_queue).push_back("\044G9,0,1,!,AA,55");
+              id(read_queue).push_back("\044G9,0,2,!,AA,55");
+              return true;
+            }
+            for (int i = 0; i < n; i++)
+              id(read_queue).push_back(std::string("\044A4,0,0A,") + starts[i] + ",!,AA,55");
+            return true;
+          };
+          uint32_t now = millis();
+          // start-up: once the bus is alive and the ESP32 has been up a little while
+          if (!id(startup_read_done)) {
+            if (now > ${startup_read_s} * 1000UL && id(packet_count) > 0 && queue(full, 8)) {
+              id(startup_read_done) = true;
+              last_full = now;
+            }
+          } else if (now - last_full >= ${settings_read_s} * 1000UL) {
+            if (queue(full, 8)) last_full = now;
+          }
+
+  # Settings read dispatch: strictly one read at a time. The $A4 reply has no address, so the
+  # next read goes out only after the reply came or read_timeout_ms passed, and after a
+  # timeout we wait a further second so a late reply can't be taken for the next read's.
+  - interval: 50ms
+    then:
+      - lambda: |-
+          uint32_t now = millis();
+          if (!id(control_on) || id(learn_on)) {
+            id(read_queue).clear();
+            id(a4_start) = -1;
+            return;
+          }
+          if (id(a4_start) >= 0) {
+            if (now - id(a4_req_ms) < ${read_timeout_ms}UL) return;   // still waiting
+            id(a4_timeouts)++;
+            static uint32_t last_warn = 0;
+            if (last_warn == 0 || now - last_warn >= ${warn_ratelimit_s} * 1000UL) {
+              last_warn = now;
+              ESP_LOGW("spa", "Register read %02X: no reply in ${read_timeout_ms} ms (%d timeouts since start-up)",
+                       id(a4_start), id(a4_timeouts));
+            }
+            id(a4_start) = -1;
+            id(a4_next_ms) = now + 1000;
+            return;
+          }
+          if (id(read_queue).empty() || !id(tx_queue).empty() ||
+              (int32_t)(now - id(a4_next_ms)) < 0) return;
+          std::string f = id(read_queue).front();
+          id(read_queue).erase(id(read_queue).begin());
+          bool ext = !f.empty() && f[0] == '#';
+          if (ext) f.erase(0, 1);
+          if (f.rfind("\044A4,0,", 0) == 0) {
+            // A4,0,<count>,<start>
+            id(a4_count) = (int) strtol(f.c_str() + 6, NULL, 16);
+            const char *c = strchr(f.c_str() + 6, ',');
+            id(a4_start) = c ? (int) strtol(c + 1, NULL, 16) : 0;
+            id(a4_ext) = ext;
+            id(a4_req_ms) = now;          // set again when it actually goes out
+          } else {
+            id(a4_next_ms) = now + 1000;  // G8/G9 fallback reads: one a second
+          }
+          id(tx_queue).push_back(f);
+
+  - interval: 20ms
+    then:
+      - lambda: |-
+          static char buf[192];
+          static int buf_len = 0;
+
+          while (id(spa_bus).available()) {
+            uint8_t b;
+            id(spa_bus).read_byte(&b);
+            id(last_rx_byte_ms) = millis();
+
+            if (b == '$') {
+              buf_len = 0;
+              buf[buf_len++] = b;
+              continue;
+            }
+
+            if (b == '\r') {
+              if (buf_len < 4) { buf_len = 0; continue; }
+              buf[buf_len] = '\0';
+
+              // reject frames containing non-printable bytes
+              bool clean = true;
+              for (int i = 0; i < buf_len; i++) {
+                if (buf[i] < 32 || buf[i] > 126) { clean = false; break; }
+              }
+              if (!clean) {
+                id(bad_packet_count)++;
+                ESP_LOGW("spa", "RX: Corrupt frame discarded (#%d)", id(bad_packet_count));
+                buf_len = 0;
+                continue;
+              }
+
+              id(packet_count)++;
+              id(last_packet_ms) = millis();
+              if (id(learn_on)) id(neo_learn_rx)->execute(std::string(buf));
+
+              char work[192];
+              strncpy(work, buf, sizeof(work));
+              work[sizeof(work)-1] = '\0';
+
+              char *tok = strtok(work, ",");
+              int field = 0;
+              bool a4_reply = false;
+              int msg = 0;          // 1=G0 2=G2 3=A7 4=H6 5=S3 6=A0 7=S6 8=G7 9=A4 10=G8 11=G9
+              static int g9_cycle = 0;
+              static int a7_len = 0;
+              static int a7_off = 0;
+
+              while (tok != NULL) {
+                if (tok[0] == '!') break;   // trailer: no more data fields
+                if (field == 0) {
+                  if      (tok[1] == 'G' && tok[2] == '0') msg = 1;
+                  else if (tok[1] == 'G' && tok[2] == '2') msg = 2;
+                  else if (tok[1] == 'A' && tok[2] == '7') msg = 3;
+                  else if (tok[1] == 'H' && tok[2] == '6') msg = 4;
+                  else if (tok[1] == 'S' && tok[2] == '3') msg = 5;
+                  else if (tok[1] == 'A' && tok[2] == '0') msg = 6;
+                  else if (tok[1] == 'S' && tok[2] == '6') msg = 7;
+                  else if (tok[1] == 'G' && tok[2] == '7') msg = 8;   // setpoint poll / reply
+                  else if (tok[1] == 'A' && tok[2] == '4') msg = 9;   // register read / reply
+                  else if (tok[1] == 'G' && tok[2] == '8') msg = 10;  // heat mode read / reply
+                  else if (tok[1] == 'G' && tok[2] == '9') msg = 11;  // filter cycles read / reply
+
+                  // always warn on unrecognised types, sniffer mode or not
+                  // known frames we don't decode: boot poll/answer, G1, H3
+                  bool known = (tok[1] == 'F' && tok[2] == '2') ||
+                               (tok[1] == 'G' && tok[2] == '1') ||
+                               (tok[1] == 'H' && tok[2] == '3');
+                  // types only the WiFi module / app sends: not decoded here, and not "unknown"
+                  static const char *const wifi_types[] = {"\044F1", "\044G3", "\044G5", "\044I0", "\044S1", "\044S4",
+                                                           "\044S5", "\044S8", "\044T3", "\044T6", "\044T7", "\044T9", "\044A9"};
+                  bool wifi = false;
+                  for (auto t : wifi_types)
+                    if (strcmp(tok, t) == 0) wifi = true;
+                  if (wifi) {
+                    ESP_LOGD("spa", "RX: WiFi Module %s message ignored", tok);
+                  } else if (msg == 0 && !known) {
+                    id(unknown_msg_count)++;
+                    ESP_LOGW("spa", "RX: Unknown message (#%d): %s", id(unknown_msg_count), buf);
+                  }
+                  if (msg == 1) id(last_g0_ms) = millis();
+                }
+                else if (msg == 1) {
+                  long v = strtol(tok, NULL, 16);
+                  if (field >= 0 && field < 16) id(g0_raw)[field] = (int) v;
+                  switch (field) {
+                    case 2:
+                      id(f2_raw)   = (int)v;
+                      // <mode> is a bitmap: bit 0 priming, bits 6 and 4 Serenity (always together).
+                      // Test the bits, not the whole byte: mode 03 (priming + an unknown bit 1) was
+                      // seen on 2026-12-12 and an equality test hid it.
+                      id(serenity) = ((v & 0x50) == 0x50);
+                      id(priming)  = (v & 0x01) != 0;
+                      {
+                        // bit 1 (0x02) = Heater Overheat (probable): mode 03 while the panel showed
+                        // "Heater Overheat" on 2026-12-12; cleared by a power cycle. See the
+                        // "Heater Overheat (Probable)" binary sensor and docs/neo-protocol.md.
+                        static int last_oh = -1;
+                        const int oh = (v & 0x02) ? 1 : 0;
+                        if (oh != last_oh) {
+                          if (oh) ESP_LOGW("spa", "RX: Heater Overheat (probable): mode byte %02X has bit 1 set", (int) v);
+                          else if (last_oh == 1) ESP_LOGI("spa", "RX: Heater Overheat (probable) cleared: mode byte %02X", (int) v);
+                          last_oh = oh;
+                        }
+                      }
+                      {
+                        // log every change of the mode byte; warn when a bit outside 0x51 is set
+                        static int last_mode = -1;
+                        if ((int) v != last_mode) {
+                          const bool odd = (v & ~0x51L) != 0;
+                          if (last_mode < 0) {
+                            if (odd) ESP_LOGW("spa", "RX: Mode byte %02X (bit outside 0x51 set)", (int) v);
+                            else     ESP_LOGI("spa", "RX: Mode byte %02X", (int) v);
+                          } else {
+                            if (odd) ESP_LOGW("spa", "RX: Mode byte %02X -> %02X (bit outside 0x51 set)", last_mode, (int) v);
+                            else     ESP_LOGI("spa", "RX: Mode byte %02X -> %02X", last_mode, (int) v);
+                          }
+                          last_mode = (int) v;
+                        }
+                      }
+                      break;
+                    case 3:
+                      id(pump_recirc) = (v & 0x01) != 0;
+                      id(pump1)       = (v & 0x02) != 0;
+                      id(pump2)       = (v & 0x04) != 0;
+                      break;
+                    case 4:
+                      id(lights_on) = (v & 0x80) != 0;
+                      id(ozone_on)  = (v & 0x40) != 0;
+                      break;
+                    case 5:
+                      id(heating)     = (v & 0x80) != 0;
+                      id(heater_stage) = id(heating) ? 1 : 0;   // bit 7: low (start-up) stage
+                      id(at_setpoint) = (v & 0x40) != 0;
+                      id(option_on)   = (v & 0x01) != 0;
+                      break;
+                    case 6:
+                      id(current_temp) = id(celsius_mode)
+                        ? (float)v / 2.0f : (float)v;
+                      break;
+                    case 7:
+                      // filter cycle bits, each seen at its cycle's scheduled time: 0x01 = FC1,
+                      // 0x02 = FC2, 0x10 = FC3, 0x20 = FC4 (with 0x80 = heater: A0, 2026-12-03 13:08).
+                      // 0x04 never seen. 0x40 comes on for ~40 s when the heater goes to full power.
+                      id(filter_cycle) = 0;
+                      if      (v & 0x01) id(filter_cycle) = 1;
+                      else if (v & 0x02) id(filter_cycle) = 2;
+                      else if (v & 0x10) id(filter_cycle) = 3;
+                      else if (v & 0x20) id(filter_cycle) = 4;
+                      // bit 3 comes on during the spa's 60 s mandatory recirculation (seen 3x a day,
+                      // filter cycle 4 at 0 min), so it is reported as that, not as filter cycle 4
+                      id(mand_recirc) = (v & 0x08) != 0;
+                      {
+                        // log the raw bits 0-6 (heater bit 7 left out) at INFO whenever they change
+                        static int last_bits = -1;
+                        int bits = (int) v & 0x7F;
+                        if (bits != last_bits) {
+                          if (last_bits >= 0) ESP_LOGI("spa", "RX: Filter field bits %02X -> %02X", last_bits, bits);
+                          last_bits = bits;
+                        }
+                      }
+                      // bit 7: heater at full power (220 V, three bars). Field 5 bit 7 is the 110 V
+                      // start-up stage; ~4.5 min later this bit replaces it. Either counts as heating.
+                      if (v & 0x80) { id(heating) = true; id(heater_stage) = 2; }
+                      break;
+                  }
+                  {
+                    // Learn mode: any bit that is not documented in neo-protocol.md (2.4 `G0`) turns
+                    // the "Unknown Status Bits" sensor on for at least 60 s and is logged at WARN the
+                    // first time it is seen (per field, per ESP32 run). Known bits per field:
+                    // 2 mode 0x53 (0x02 = overheat has its own sensor), 3 pumps 0x03, 4 acc 0xC0,
+                    // 5 heat 0xD1, 7 filter 0xFB. Field 6 is the temperature.
+                    static const uint8_t known[8] = {0, 0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    static uint8_t seen[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                    if (field >= 2 && field <= 7) {
+                      const uint8_t unk = ((uint8_t) v) & ~known[field];
+                      if (unk) {
+                        id(unk_bits_ms) = millis() | 1;
+                        if (unk & ~seen[field]) {
+                          ESP_LOGW("spa", "RX: Unknown status bits: \044G0 field %d = %02X, undocumented bits %02X set (new: %02X)",
+                                   (int) field, (int) (uint8_t) v, (int) unk, (int) (unk & ~seen[field]));
+                          seen[field] |= unk;
+                        }
+                      }
+                    }
+                  }
+                }
+                else if (msg == 2) {
+                  long v = strtol(tok, NULL, 10);   // G2 is DECIMAL
+                  switch (field) {
+                    case 2: id(spa_year)   = (int)v; break;
+                    case 3: id(spa_month)  = (int)v; break;
+                    case 4: id(spa_day)    = (int)v; break;
+                    case 5: id(spa_f5)     = (int)v; break;  // day of week, Mon = 0; 9 = not set
+                    case 6: id(spa_hour)   = (int)v; break;
+                    case 7: id(spa_minute) = (int)v; break;
+                    case 8: id(spa_second) = (int)v;
+                      id(spa_clock_ms) = millis();
+                      // day-of-week 9 = the spa's clock is not set (power-up). Catches reboots
+                      // we missed (e.g. the ESP started after the spa's boot dump).
+                      if (id(spa_f5) == 9 && id(clock_sync_enabled) && !id(clock_sync_pending)) {
+                        static uint32_t last_unset_sync = 0;
+                        if (last_unset_sync == 0 || millis() - last_unset_sync > 120000) {
+                          last_unset_sync = millis();
+                          id(clock_sync_pending) = true;
+                          id(clock_sync_due_ms) = millis() + 2000;
+                        }
+                      }
+                      break;
+                  }
+                }
+                else if (msg == 9 && field == 2) {
+                  if (strlen(tok) == 2) {
+                    // a request (A4,0,0A,<start>), e.g. from the WiFi module: next token is the start
+                    char *st = strtok(NULL, ",");
+                    field++;
+                    if (st != NULL && st[0] != '!') {
+                      id(a4_start)  = (int) strtol(st, NULL, 16);
+                      id(a4_count)  = (int) strtol(tok, NULL, 16);
+                      id(a4_ext)    = false;
+                      id(a4_req_ms) = millis();
+                    }
+                    tok = st;
+                    if (tok == NULL) break;
+                  } else if (id(a4_start) >= 0 && millis() - id(a4_req_ms) < ${read_timeout_ms}UL &&
+                             (int) strlen(tok) == 2 * id(a4_count)) {
+                    // the reply to the outstanding read (A4,0,<registers>): decode it like an A7
+                    id(a4_replies)++;
+                    a4_reply = true;
+                    if (id(a4_replies) == 1)
+                      ESP_LOGI("spa", "Register read answered: settings now come from \044A4 reads");
+                    // reads asked for from HA (send_frame) are logged at INFO for tools reading
+                    // the log (captures/registers/regwatch.py); our own reads only at DEBUG
+                    if (id(a4_ext))
+                      ESP_LOGI("spa", "Register read %02X: %s", id(a4_start), tok);
+                    msg = 3;
+                    a7_off = id(a4_start);
+                    a7_len = (int) strlen(tok) / 2;
+                    id(a4_start) = -1;
+                    id(rb_from_a4) = true;
+                    id(a4_next_ms) = millis() + 100;
+                    field = 4;
+                  } else {
+                    // late (after a timeout), unasked, or the wrong length: never store it
+                    id(a4_dropped)++;
+                    static uint32_t last_drop_warn = 0;
+                    if (last_drop_warn == 0 || millis() - last_drop_warn >= ${warn_ratelimit_s} * 1000UL) {
+                      last_drop_warn = millis();
+                      ESP_LOGW("spa", "RX: Register read reply dropped (%s, %d dropped since start-up): %s",
+                               id(a4_start) < 0 ? "no read outstanding" : "late or wrong length",
+                               id(a4_dropped), buf);
+                    }
+                  }
+                }
+                if (msg == 10 && field == 2) {   // G8,0,<heat mode> reply
+                  id(heat_mode) = (int) strtol(tok, NULL, 16);
+                  id(regs)[0x5D] = (uint8_t) id(heat_mode);
+                }
+                else if (msg == 11 && field >= 2) {   // G9,0,F<n>,<hh>,<mm>,<dh>,<dm>,<days>,...
+                  if (tok[0] == 'F') {
+                    g9_cycle = atoi(tok + 1);
+                  } else if (g9_cycle >= 1 && g9_cycle <= 4) {
+                    int k = (field - 3) % 6;            // 0 hh, 1 mm, 2 dh, 3 dm, 4 days
+                    int base = 0x5F + 5 * (g9_cycle - 1);
+                    uint8_t b = (uint8_t) strtol(tok, NULL, 16);   // BCD bytes kept as written
+                    if (k == 4) id(regs)[base] = b;
+                    else if (k >= 0 && k < 4) id(regs)[base + 1 + k] = b;
+                  }
+                }
+                else if (msg == 3) {
+                  if (field == 2) {
+                    a7_len = (int)strtol(tok, NULL, 16);
+                  }
+                  else if (field == 3) {
+                    a7_off = (int)strtol(tok, NULL, 16);
+                  }
+                  else if (field == 4) {
+                    int n = strlen(tok) / 2;
+                    for (int i = 0; i < n; i++) {
+                      char h[3] = { tok[i*2], tok[i*2+1], '\0' };
+                      uint8_t bv = (uint8_t)strtol(h, NULL, 16);
+                      int addr = a7_off + i;
+                      if (addr >= 0 && addr < 192) id(regs)[addr] = bv;
+                    }
+
+                    if (a7_len > 1) id(regs_valid) = true;
+                    // the startup dump begins with 30 bytes at 0x32; other multi-byte
+                    // writes (schedules) are not a reboot
+                    if (a7_len == 0x1E && a7_off == 0x32) {
+                      ESP_LOGI("spa", "Spa boot dump: spa restarted");
+                      id(spa_boot_seen_ms) = millis();
+                      if (id(clock_sync_enabled)) {
+                        id(clock_sync_pending) = true;
+                        id(clock_sync_due_ms)  = millis() + 20000;
+                      }
+                    }
+
+                    #define INRANGE(a) ((a) >= a7_off && (a) < a7_off + n)
+                    {
+                      // read-back of a write: compare what the spa now holds with what we wrote. Only a read
+                      // that was sent after the write counts (a reply to an older read could still be in flight).
+                      const bool from_read = id(rb_from_a4);
+                      id(rb_from_a4) = false;
+                      for (size_t i = 0; from_read && i < id(wb_reg).size(); ) {
+                        const int r = id(wb_reg)[i];
+                        if (INRANGE(r) && (int32_t)(id(a4_req_ms) - id(wb_ms)[i]) >= 0) {
+                          const std::string name = neo_setting_name(r);
+                          const std::string want = neo_byte_text(r, id(wb_val)[i], id(celsius_mode));
+                          if (id(regs)[r] == id(wb_val)[i])
+                            ESP_LOGI("spa", "Change confirmed: %s = %s (register 0x%02X)", name.c_str(), want.c_str(), r);
+                          else
+                            ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, spa has %s (register 0x%02X)", name.c_str(),
+                                     want.c_str(), neo_byte_text(r, (int) id(regs)[r], id(celsius_mode)).c_str(), r);
+                          id(wb_reg).erase(id(wb_reg).begin() + i);
+                          id(wb_val).erase(id(wb_val).begin() + i);
+                          id(wb_ms).erase(id(wb_ms).begin() + i);
+                        } else i++;
+                      }
+                    }
+                    if (INRANGE(0x43)) {
+                      // register 0x43 counts something in steps of 6. It rises at power-ups but
+                      // also without one (panel menu use, 2026-12-04), so it is not a reboot sign.
+                      if (id(reboot_counter) != 0 && id(regs)[0x43] != id(reboot_counter))
+                        ESP_LOGD("spa", "Register 0x43 counter %d -> %d", id(reboot_counter), id(regs)[0x43]);
+                      id(reboot_counter) = id(regs)[0x43];
+                    }
+                    if (INRANGE(0x46)) id(timeout_pump_high) = id(regs)[0x46];
+                    if (INRANGE(0x47)) id(timeout_pump_low)  = id(regs)[0x47];
+                    if (INRANGE(0x48)) id(reg_48)            = id(regs)[0x48];
+                    if (INRANGE(0x49)) id(timeout_light)     = id(regs)[0x49];
+                    if (INRANGE(0x52)) id(reg_52)            = id(regs)[0x52];
+                    if (INRANGE(0x53)) id(reg_53)            = id(regs)[0x53];
+                    if (INRANGE(0x59)) id(energy_interval)   = id(regs)[0x59];
+                    if (INRANGE(0x5C)) id(clock_24h)         = (id(regs)[0x5C] == 1);
+                    if (INRANGE(0x5D)) id(heat_mode)         = id(regs)[0x5D];
+                    if (INRANGE(0x73)) id(celsius_mode)      = (id(regs)[0x73] == 1);
+                    if (INRANGE(0x74)) id(rotate_view)       = (id(regs)[0x74] == 1);
+                    if (INRANGE(0x75)) id(language)          = id(regs)[0x75];
+                    if (INRANGE(0x86)) id(lock_mode)         = id(regs)[0x86];
+                    if (INRANGE(0x5E)) {
+                      uint8_t sp = id(regs)[0x5E];
+                      id(setpoint) = id(celsius_mode) ? (float)sp / 2.0f : (float)sp;
+                      // mirror the spa's setpoint into HA without sending it back
+                      float c = id(celsius_mode) ? id(setpoint)
+                                                 : (id(setpoint) - 32.0f) * 5.0f / 9.0f;
+                      id(neo_thermostat).target_temperature = c;
+                      id(neo_thermostat).publish_state();
+                    }
+                    // units changed (panel, app or us): the spa converts the setpoint
+                    // internally without announcing it, so ask for it
+                    if (INRANGE(0x73) && a7_len == 1) {
+                      id(neo_send)->execute(std::string("\044G7,0,!,AA,55"));
+                    }
+
+                    #undef INRANGE
+
+                    a7_len = 0;
+                    a7_off = 0;
+                  }
+                }
+                else if (msg == 5 && field == 2) {
+                  int v = (int)strtol(tok, NULL, 16);
+                  (void) v;
+                }
+                else if (msg == 6 && field == 2) {
+                  // described in the frame log
+                }
+                else if (msg == 8 && field == 2) {   // G7,0,<setpoint> reply
+                  {
+                      uint8_t sp = (uint8_t) strtol(tok, NULL, 16);
+                      id(setpoint) = id(celsius_mode) ? (float)sp / 2.0f : (float)sp;
+                      // mirror the spa's setpoint into HA without sending it back
+                      float c = id(celsius_mode) ? id(setpoint)
+                                                 : (id(setpoint) - 32.0f) * 5.0f / 9.0f;
+                      id(neo_thermostat).target_temperature = c;
+                      id(neo_thermostat).publish_state();
+                  }
+                }
+                else if (msg == 7 && field == 1) {
+                  // described in the frame log
+                }
+                else if (msg == 4 && field == 1) {   // once per frame
+                  id(last_ack_ms) = millis();
+                }
+
+                tok = strtok(NULL, ",");
+                field++;
+              }
+
+              // The panel reuses these types with no data as requests, e.g.
+              // G0,0 and A7,0,<len>,<off> when it powers up. A read request
+              // must not look like a boot dump or a zeroed status frame.
+              bool request = (msg == 1 && field < 8) || (msg == 2 && field < 9) ||
+                             (msg == 3 && field < 5);
+
+              // Log the frame. INFO: one line naming it. DEBUG: one line with the raw frame,
+              // the decoded text and, for status, what changed.
+              std::string what = neo_frame_text(buf, false, NeoState{id(lights_on), id(pump_recirc),
+                                              id(pump1), id(option_on), id(celsius_mode)});
+              // Status changes, worked out on every status frame so switching level is seamless.
+              std::string changes;
+              if (msg == 1 && !request) {
+                static bool have = false;
+                static float p_temp = 0;
+                static int p_stage;
+                static bool p_at, p_rec, p_j1, p_j2, p_light, p_oz, p_ser, p_prim, p_mr;
+                static int p_fc;
+                const char *u = id(celsius_mode) ? "C" : "F";
+                char t[48];
+                auto add = [&](const char *x) { if (!changes.empty()) changes += ", "; changes += x; };
+                auto onoff = [&](const char *name, bool now, bool before) {
+                  if (have && now == before) return;
+                  snprintf(t, sizeof(t), "%s %s", name, now ? "on" : "off"); add(t);
+                };
+                if (!have || id(current_temp) != p_temp) {
+                  // send the new temperature now rather than at the next refresh
+                  id(neo_water_temp_c).update();
+                  id(neo_water_temp).update();
+                  snprintf(t, sizeof(t), "%s %.1f%s", have ? "Temp changed to" : "Temp", id(current_temp), u);
+                  add(t);
+                }
+                if (!have || id(heater_stage) != p_stage) {
+                  snprintf(t, sizeof(t), "heater %s", id(heater_stage) == 2 ? "high" : id(heater_stage) == 1 ? "low" : "off");
+                  add(t);
+                }
+                onoff("at target", id(at_setpoint), p_at);
+                if (!have || id(pump_recirc) != p_rec || id(pump1) != p_j1) {
+                  snprintf(t, sizeof(t), "Jet 1 %s", id(pump1) ? "high" : id(pump_recirc) ? "low (recirculate)" : "off");
+                  add(t);
+                }
+                onoff("Jet 2", id(option_on), p_j2);
+                onoff("light", id(lights_on), p_light);
+                onoff("ozone", id(ozone_on), p_oz);
+                onoff("Serenity", id(serenity), p_ser);
+                onoff("priming", id(priming), p_prim);
+                if (!have || id(filter_cycle) != p_fc) {
+                  if (id(filter_cycle)) snprintf(t, sizeof(t), "filter cycle %d running", id(filter_cycle));
+                  else snprintf(t, sizeof(t), "no filter cycle running");
+                  add(t);
+                }
+                onoff("Energy Interval run", id(mand_recirc), p_mr);
+                have = true;
+                p_temp = id(current_temp); p_stage = id(heater_stage); p_at = id(at_setpoint);
+                p_rec = id(pump_recirc); p_j1 = id(pump1); p_j2 = id(option_on);
+                p_light = id(lights_on); p_oz = id(ozone_on); p_ser = id(serenity);
+                p_prim = id(priming); p_fc = id(filter_cycle); p_mr = id(mand_recirc);
+              }
+
+              if (logger::global_logger->get_log_level() < ESPHOME_LOG_LEVEL_DEBUG) {
+                // INFO: status only when something changed; replies to our own routine
+                // polls and reads (clock, setpoint, registers) are not logged.
+                bool routine_reply = a4_reply ||
+                                     (!request && (msg == 2 || msg == 8 || msg == 9 || msg == 10 || msg == 11));
+                if (msg == 1 && !request) {
+                  if (!changes.empty()) ESP_LOGI("spa", "RX: Status update: %s", changes.c_str());
+                } else if (!routine_reply) {
+                  ESP_LOGI("spa", "RX: %s", what.c_str());
+                }
+              } else {
+                char detail[320];
+                const char *u = id(celsius_mode) ? "C" : "F";
+                if (msg == 1 && !request) {
+                  snprintf(detail, sizeof(detail),
+                    "Water:%.1f%s, Target:%.1f%s, Heat mode:%s, Heater:%s, At target:%s, "
+                    "Jet1:%s, Jet2:%s, Light:%s, Ozone:%s, Filter cycle:%s, Energy Interval run:%s, Serenity:%s, Priming:%s",
+                    id(current_temp), u, id(setpoint), u,
+                    id(heat_mode) == 1 ? "economy" : id(heat_mode) == 2 ? "vacation" : "normal",
+                    id(heater_stage) == 2 ? "high" : id(heater_stage) == 1 ? "low" : "off",
+                    id(at_setpoint) ? "yes" : "no",
+                    id(pump1) ? "high" : id(pump_recirc) ? "low" : "off",
+                    id(option_on)   ? "on" : "off",
+                    id(lights_on)   ? "on" : "off",
+                    id(ozone_on)    ? "on" : "off",
+                    id(filter_cycle) == 0 ? "none" : std::to_string(id(filter_cycle)).c_str(),
+                    id(mand_recirc) ? "yes" : "no",
+                    id(serenity) ? "yes" : "no",
+                    id(priming)  ? "yes" : "no");
+                } else if (msg == 2 && !request) {
+                  static const char *const days[] = {"Monday", "Tuesday", "Wednesday", "Thursday",
+                                                     "Friday", "Saturday", "Sunday"};
+                  snprintf(detail, sizeof(detail), "Spa clock 20%02d-%02d-%02d %02d:%02d:%02d, %s",
+                    id(spa_year), id(spa_month), id(spa_day),
+                    id(spa_hour), id(spa_minute), id(spa_second),
+                    id(spa_f5) == 9 ? "day not set (clock not set since power-up)" : days[id(spa_f5) % 7]);
+                } else {
+                  snprintf(detail, sizeof(detail), "%s", what.c_str());
+                }
+                if (!changes.empty())
+                  ESP_LOGD("spa", "RX: %s | %s (%s)", buf, detail, changes.c_str());
+                else
+                  ESP_LOGD("spa", "RX: %s | %s", buf, detail);
+              }
+
+              buf_len = 0;
+              continue;
+            }
+
+            if (buf_len > 0 && buf_len < (int)sizeof(buf) - 1) {
+              buf[buf_len++] = b;
+            }
+          }
+
+          // a frame cut off with no '\r' (a collision) would leave buf_len set and
+          // block transmit until the next '$'; drop it after 50 ms of silence
+          if (buf_len > 0 && (millis() - id(last_rx_byte_ms)) >= 50) {
+            buf[buf_len] = '\0';
+            id(bad_packet_count)++;
+            ESP_LOGW("spa", "Partial frame dropped (#%d): %s", id(bad_packet_count), buf);
+            buf_len = 0;
+          }
+
+          // listen-only mode: drop everything queued and never drive the bus
+          if (!id(control_on) || id(learn_on)) id(tx_queue).clear();
+          // Learning Mode still asks for status (read only), so a panel press shows up even when the spa is quiet
+          if (id(control_on) && id(learn_on) && buf_len == 0 && (millis() - id(last_rx_byte_ms)) >= 10 &&
+              (millis() - id(last_tx_ms)) >= ${learn_poll_s} * 1000UL) {
+            id(last_tx_ms) = millis();
+            static uint8_t n = 0;
+            const std::string poll = (++n % 15 == 0) ? "\044G7,0,!,AA,55\r" : "\044G0,0,!,AA,55\r";
+            id(learn_poll_type) = poll.substr(0, 3);
+            id(learn_poll_ms) = millis();
+            id(spa_bus).write_array((const uint8_t *) poll.c_str(), poll.length());
+            id(spa_bus).flush();
+            id(tx_count)++;
+          }
+          // transmit one queued frame per pass, only into an idle gap, at least 150 ms apart
+          // (the panel spaces its frames like that), and cmd_gap_ms after a command: the
+          // controller may ignore a command that arrives right after the last one (a light key
+          // 170 ms after a setpoint change did nothing; 4 light keys 100 ms apart all worked)
+          static bool last_was_cmd = false;
+          uint32_t gap = last_was_cmd ? ${cmd_gap_ms} : 150;
+          if (!id(tx_queue).empty() && buf_len == 0 &&
+              (millis() - id(last_rx_byte_ms)) >= 10 &&
+              (millis() - id(last_tx_ms)) >= gap) {
+            id(last_tx_ms) = millis();
+            std::string f = id(tx_queue).front();
+            id(tx_queue).erase(id(tx_queue).begin());
+            if (f.rfind("\044A4,0,", 0) == 0)   // the reply timeout runs from the actual send
+              id(a4_req_ms) = millis();
+            std::string desc = neo_frame_text(f, true, NeoState{id(lights_on), id(pump_recirc),
+                                            id(pump1), id(option_on), id(celsius_mode)});
+            std::string out = f + "\r";
+            id(spa_bus).write_array((const uint8_t *) out.c_str(), out.length());
+            id(spa_bus).flush();
+            id(tx_count)++;
+            // routine polls and reads only show at DEBUG; commands show at INFO
+            bool routine = f.rfind("\044G", 0) == 0 || f.rfind("\044A4,", 0) == 0;
+            last_was_cmd = !routine;
+            if (!routine) {
+              // Always read after a write: queue the read of what it changed (a register read, or a
+              // status frame for keys), and remember what a register write should read back as.
+              // The read goes out about ${write_verify_delay_ms} ms later, through the usual one-read-at-a-time queue.
+              auto expect = [&](int reg, int val) {
+                id(wb_reg).push_back(reg); id(wb_val).push_back(val); id(wb_ms).push_back(millis());
+              };
+              auto read_regs = [&](int start) {
+                char r[40];
+                snprintf(r, sizeof(r), "\044A4,0,0A,%02X,!,AA,55", start);
+                for (auto &q : id(read_queue)) if (q == r) return;
+                id(read_queue).insert(id(read_queue).begin(), std::string(r));
+                if ((int32_t)(id(a4_next_ms) - (millis() + ${write_verify_delay_ms})) < 0) id(a4_next_ms) = millis() + ${write_verify_delay_ms};
+              };
+              auto ask = [&](const char *g) {
+                for (auto &q : id(tx_queue)) if (q == g) return;
+                id(tx_queue).push_back(g);
+              };
+              auto bcd = [](int x) { return ((x / 10) << 4) | (x % 10); };
+              const char *c = f.c_str();
+              int a = 0, b = 0, d = 0, e = 0, g = 0;
+              char data[64] = "";
+              if (strncmp(c, "\044A9,1,", 6) == 0 && sscanf(c + 6, "%x,%x,%63[0-9A-Fa-f]", &a, &b, data) == 3) {
+                for (int i = 0; i < a && 2 * i + 1 < (int) strlen(data); i++) {
+                  char h[3] = { data[2 * i], data[2 * i + 1], '\0' };
+                  expect(b + i, (int) strtol(h, NULL, 16));
+                }
+                for (int i = 0; i < a; i += 10) read_regs(b + i);
+              } else if (strncmp(c, "\044S3,0,", 6) == 0 && sscanf(c + 6, "%x", &a) == 1) {
+                expect(0x5E, a); read_regs(0x5A); ask("\044G7,0,!,AA,55");               // setpoint
+              } else if (strncmp(c, "\044S4,0,", 6) == 0 && sscanf(c + 6, "%x", &a) == 1) {
+                expect(0x5D, a); read_regs(0x5A);                                          // heat mode
+              } else if (strncmp(c, "\044S1,0,", 6) == 0 && sscanf(c + 6, "%x", &a) == 1) {
+                expect(0x73, a); read_regs(0x6E); ask("\044G7,0,!,AA,55");               // units
+              } else if (sscanf(c, "\044S5,1,F%d,T,%d,%d,D,%d,%d", &a, &b, &d, &e, &g) == 5 && a >= 1 && a <= 4) {
+                int base = 0x5F + 5 * (a - 1);                                             // filter cycle
+                expect(base + 1, bcd(b)); expect(base + 2, bcd(d));
+                expect(base + 3, bcd(e)); expect(base + 4, bcd(g));
+                read_regs(base);
+              } else if (sscanf(c, "\044T9,1,%x,%x", &a, &b) == 2 && a >= 0 && a <= 3) {
+                read_regs(0x5F + 5 * a);                                                   // days (not compared: see docs)
+              } else if (sscanf(c, "\044T7,1,%x,", &a) == 1) {
+                expect(0x53, a); read_regs(0x50);                                          // Serenity minutes
+              } else if (sscanf(c, "\044T3,1,%x,%x,%x,%x", &a, &b, &d, &e) == 4) {
+                expect(0x46, a); expect(0x47, b); expect(0x48, d); expect(0x49, e);        // timeouts
+                read_regs(0x46);
+              } else if (strncmp(c, "\044S6,", 5) == 0) {
+                ask("\044G2,0,!,AA,55");                                                  // clock
+              } else {
+                ask("\044G0,0,!,AA,55");                                                  // keys and anything else
+              }
+            }
+            if (logger::global_logger->get_log_level() >= ESPHOME_LOG_LEVEL_DEBUG)
+              ESP_LOGD("spa", "TX: %s | %s", f.c_str(), desc.c_str());
+            else if (!routine)
+              ESP_LOGI("spa", "TX: %s", desc.c_str());
+          }
+
+  # Clock drift: compare the spa's clock (read every clock_poll_s) with HA's time and
+  # reset it when it is off by clock_drift_s or more, or on another day.
+  - interval: ${clock_check_s}s
+    then:
+      - lambda: |-
+          auto t = id(ha_time).now();
+          if (!id(clock_sync_enabled) || id(learn_on) || !t.is_valid() || id(spa_clock_ms) == 0 || id(spa_f5) == 9 ||
+              millis() - id(spa_clock_ms) > 2 * ${clock_poll_s} * 1000UL) return;
+          int32_t spa = id(spa_hour) * 3600 + id(spa_minute) * 60 + id(spa_second) +
+                        (int32_t) ((millis() - id(spa_clock_ms)) / 1000);
+          int32_t ha = t.hour * 3600 + t.minute * 60 + t.second;
+          int32_t d = ((spa - ha) % 86400 + 86400 + 43200) % 86400 - 43200;   // -12 h..+12 h
+          bool other_day = id(spa_day) != t.day_of_month && std::abs(d) > 600;
+          if (std::abs(d) >= ${clock_drift_s} || other_day) {
+            ESP_LOGI("spa", "Spa clock is %+d s off: setting it from HA", (int) d);
+            id(set_clock_a)->execute();
+          }
+
+  # Bus watchdog: online while a frame arrived within bus_offline_s. Going offline clears
+  # the spa's live values in HA ("unknown") so stale readings can't pass for current ones.
+  - interval: 1s
+    then:
+      - lambda: |-
+          bool ok = id(packet_count) > 0 && (millis() - id(last_packet_ms)) < ${bus_offline_s} * 1000UL;
+          if (ok == id(bus_ok)) return;
+          id(bus_ok) = ok;
+          if (ok) {
+            ESP_LOGI("spa", "Spa is talking again");
+          } else {
+            ESP_LOGW("spa", "No frames from the spa for %d s: marking its values unknown", ${bus_offline_s});
+            for (auto *b : {id(bs_at_target), id(bs_ozone), id(bs_recirc), id(bs_mand_recirc), id(bs_priming), id(bs_heater_overheat), id(bs_unknown_bits)}) b->invalidate_state();
+          }
+          // refresh the number sensors now (NAN when offline, the live value when back)
+          id(neo_water_temp).update();
+          id(neo_water_temp_c).update();
+          id(neo_target_temp).update();
+          id(neo_filter_cycle_sensor).update();
+
+  # deferred clock sync after a spa reboot, and once after the ESP32 starts (Sync Spa Clock on)
+  - interval: 1s
+    then:
+      - lambda: |-
+          // once per ESP32 start: after the first frames from the spa and once HA time is known
+          static bool boot_done = false;
+          if (!boot_done && !id(learn_on) && id(bus_ok) && id(ha_time).now().is_valid()) {
+            boot_done = true;
+            if (id(clock_sync_enabled) && !id(clock_sync_pending)) {
+              ESP_LOGI("spa", "ESP32 started: setting the spa clock from HA");
+              id(set_clock_a)->execute();
+            }
+          }
+          // record a spa reboot once the time is known, back-dated to when it was seen
+          if (id(spa_boot_seen_ms) != 0 && id(ha_time).now().is_valid()) {
+            id(last_spa_boot_epoch) = id(ha_time).now().timestamp -
+                                      (millis() - id(spa_boot_seen_ms)) / 1000;
+            id(spa_boot_seen_ms) = 0;
+          }
+          if (id(clock_sync_pending) && !id(learn_on) &&
+              millis() > id(clock_sync_due_ms) &&
+              id(ha_time).now().is_valid()) {
+            id(clock_sync_pending) = false;
+            ESP_LOGI("spa", "Spa restarted or its clock is not set: sending the time");
+            id(set_clock_a)->execute();
+          }
+
+  - interval: 60s
+    then:
+      - logger.log:
+          level: DEBUG
+          tag: spa
+          format: "Stats: rx=%d bad=%d unknown=%d tx=%d queued=%d reads queued=%d read timeouts=%d replies dropped=%d"
+          args: [ id(packet_count), id(bad_packet_count),
+                  id(unknown_msg_count), id(tx_count),
+                  (int) id(tx_queue).size(), (int) id(read_queue).size(),
+                  id(a4_timeouts), id(a4_dropped) ]
+
+# =====================================================================
+#  Climate
+# =====================================================================
+
+climate:
+  - platform: template
+    # What it does: The set temperature (setpoint, 60-104 F), heating status and heat mode (presets Normal / Economy / Vacation).
+    # Shows only what the spa reports. The spa heats by itself and has no Off.
+    name: "Hot Tub"
+    id: neo_thermostat
+    sensor: neo_water_temp_c   # climate works in degC internally
+    optimistic: false          # a change shows once the spa confirms it
+    restore_mode: NO_RESTORE   # the spa is the source of truth
+    initial_state:
+      mode: heat
+    supports_action: true      # set from the real heater bit (1 s interval)
+    supported_modes: [heat]    # ESPHome always lists Off too; choosing it does nothing
+    custom_presets: ["Normal", "Economy", "Vacation"]
+    visual:
+      min_temperature: ${temp_min} °F
+      max_temperature: ${temp_max} °F
+      temperature_step: ${temp_step} °F
+    set_mode_action:
+      - lambda: |-
+          if (x != climate::CLIMATE_MODE_HEAT) ESP_LOGI("spa", "Thermostat Off is not supported by the spa; staying on Heat");
+          id(neo_thermostat).publish_state();
+    set_custom_preset_action:
+      - script.execute:
+          id: neo_set_heat_mode
+          val: !lambda 'return x == "Economy" ? 1 : x == "Vacation" ? 2 : 0;'
+    set_target_temperature_action:
+      - lambda: |-
+          // x is degC here, whatever HA displays
+          float f = x * 9.0f / 5.0f + 32.0f;
+          if (f < ${temp_min}) f = ${temp_min};
+          if (f > ${temp_max}) f = ${temp_max};
+          int v = id(celsius_mode) ? (int)((f - 32.0f) * 10.0f / 9.0f + 0.5f)
+                                   : (int)(f + 0.5f);
+          int cur = (int)(id(celsius_mode) ? id(setpoint) * 2.0f + 0.5f : id(setpoint) + 0.5f);
+          if (id(regs_valid) && v == cur) return;   // already set: send nothing
+          id(neo_set_setpoint)->execute(v);
+
+# =====================================================================
+#  Controls
+# =====================================================================
+
+switch:
+  - platform: template
+    # What it does: Safety switch for "Reset To Factory Default": turn on, then press the button. Turns itself off after ${factory_confirm_s} s.
+    name: "Confirm Factory Reset"
+    id: factory_confirm
+    entity_category: config
+    icon: mdi:shield-alert
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - script.execute: factory_confirm_timeout
+
+  - platform: template
+    # What it does: Tub light on/off (panel Light key; the spa has one key for toggling).
+    name: "Light"
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    id: neo_light_switch
+    lambda: if (!id(bus_ok)) return {}; return id(lights_on);
+    turn_on_action:
+      - lambda: if (!id(lights_on)) id(neo_key)->execute(0x07);
+    turn_off_action:
+      - lambda: if (id(lights_on)) id(neo_key)->execute(0x07);
+
+  # Jet 1 on = high speed. The key steps Off -> Low -> High -> Off; the spa runs
+  # Low (shown as "Recirculation Pump") by itself, e.g. while heating.
+  - platform: template
+    # What it does: Second pump / Option output (key set by jet2_key). The app's Jet 2 control does nothing on this tub.
+    name: "Jet 2"
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    id: neo_jet2_switch
+    lambda: if (!id(bus_ok)) return {}; return id(option_on);
+    turn_on_action:
+      - lambda: if (!id(option_on)) id(neo_key)->execute(${jet2_key});
+    turn_off_action:
+      - lambda: if (id(option_on)) id(neo_key)->execute(${jet2_key});
+
+  # Serenity: $T7,1,<minutes hex>,02 (recirculation, heater and Jet 2 off). On starts it for
+  # serenity_minutes. Off sets 1 minute, which ends it within seconds (0 minutes and a
+  # key press from the bus do not).
+  - platform: template
+    # What it does: Serenity mode ($T7): a quiet timed mode with recirculation, heater and Jet 2 off; ends by itself after the minutes set.
+    name: "Serenity"
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    icon: mdi:meditation
+    lambda: if (!id(bus_ok)) return {}; return id(serenity);
+    turn_on_action:
+      - lambda: |-
+          char f[40];
+          snprintf(f, sizeof(f), "\044T7,1,%02X,02,!,AA,55", (int) ${serenity_minutes});
+          id(neo_send)->execute(std::string(f));
+    turn_off_action:
+      - lambda: id(neo_send)->execute(std::string("\044T7,1,01,02,!,AA,55"));
+
+  # Learning Mode: for working out how another spa reports things. While on, the ESP32 sends ONLY status requests
+  # ($G0,0 every learn_poll_s, every 15th one $G7,0): no reads, clock sync, read-backs or keys from HA (keys are refused with a log line).
+  # It logs each changed $G0 frame and one "LEARN MODE: ... field X changed from Y to Z. Bits changed: 0x.." line per field
+  # (INFO, tag "learn"), skipping the bits in learn_ignore_masks. Type what you will press
+  # in Learn Note first to see what changed the last time with that note. Start from a clean slate (see the log line).
+  # Always off after a reboot. (If Log Level is WARN or ERROR the lines are hidden.)
+  - platform: template
+    # What it does: Log what changes on the spa when you press panel buttons; send no commands (status polling only). Off after a reboot.
+    name: "Learning Mode"
+    restore_mode: DISABLED
+    entity_category: config
+    icon: mdi:school-outline
+    lambda: return id(learn_on);
+    turn_on_action:
+      - lambda: |-
+          id(learn_on) = true;
+          id(tx_queue).clear();
+          id(read_queue).clear();
+          id(learn_session)++;
+          ESP_LOGI("learn", "LEARNING MODE ON: sending no commands (status polling only), logging status changes. Press panel buttons now.");
+          ESP_LOGI("learn", "LEARN MODE: Start from a clean slate: setpoint well below current water temp, all pumps, recirculation and light off, no filter cycle running.");
+          if (!id(bus_ok)) {
+            ESP_LOGI("learn", "LEARN MODE: Clean slate not checked: the spa is not answering");
+          } else {
+            std::string bad;
+            auto add = [&](const std::string &x) { bad += (bad.empty() ? "" : ", ") + x; };
+            if (id(priming)) add("priming");
+            if (id(lights_on)) add("light on");
+            if (id(pump_recirc)) add("recirculation on (Jet 1 low)");
+            if (id(pump1)) add("Jet 1 high");
+            if (id(pump2)) add("pump 2 on");
+            if (id(option_on)) add("Jet 2 (Option) on");
+            if (id(mand_recirc)) add("Energy Interval run");
+            if (id(filter_cycle) > 0) add("filter cycle " + to_string((int) id(filter_cycle)) + " running");
+            if (id(setpoint) >= id(current_temp)) {
+              char b[64];
+              snprintf(b, sizeof(b), "setpoint %.0f not below water %.0f", (float) id(setpoint), (float) id(current_temp));
+              add(b);
+            }
+            if (!bad.empty()) ESP_LOGW("learn", "LEARN MODE: Clean slate not met: %s", bad.c_str());
+          }
+    turn_off_action:
+      - lambda: |-
+          id(learn_on) = false;
+          ESP_LOGI("learn", "LEARNING MODE OFF: normal polling resumes");
+
+  # Master switch. Off = listen only: nothing is ever sent to the spa (commands, polls,
+  # clock sync, reads). Kept through ESP32 restarts.
+  - platform: template
+    # What it does: Master switch. Off = listen only: the ESP32 sends nothing to the spa.
+    name: "Enable Hot Tub Control"
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    icon: mdi:transmission-tower-export
+    entity_category: config
+    lambda: return id(control_on);
+    turn_on_action:
+      - lambda: |-
+          id(control_on) = true;
+          ESP_LOGI("spa", "Hot tub control enabled");
+    turn_off_action:
+      - lambda: |-
+          id(control_on) = false;
+          id(tx_queue).clear();
+          ESP_LOGI("spa", "Hot tub control disabled: listen only");
+
+  # Panel display rotated 180 degrees: register 0x74 (00 normal, 01 rotated), written with
+  # Misc Settings. The spa echoes it with $A7, which updates rotate_view.
+  - platform: template
+    # What it does: Panel display rotated 180 degrees (register 0x74).
+    name: "Rotate Display"
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    icon: mdi:screen-rotation
+    lambda: if (!id(bus_ok)) return {}; return id(rotate_view);
+    turn_on_action:
+      - lambda: id(neo_send)->execute(std::string("\044A9,1,01,74,01,!,AA,55"));
+    turn_off_action:
+      - lambda: id(neo_send)->execute(std::string("\044A9,1,01,74,00,!,AA,55"));
+
+  - platform: template
+    # What it does: On = the ESP32 sets the spa clock from HA time when the ESP32 starts, after the spa restarts, and at the
+    # hourly check when it is clock_drift_s or more out. Off = the ESP32 never sets the clock.
+    name: "Sync Spa Clock"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    lambda: return id(clock_sync_enabled);
+    turn_on_action:
+      - lambda: id(clock_sync_enabled) = true;
+    turn_off_action:
+      - lambda: |-
+          id(clock_sync_enabled) = false;
+          id(clock_sync_pending) = false;
+
+select:
+  # Log level at run time, up to the compiled level (DEBUG). Remembered across reboots (kept in flash);
+  # the first boot after a flash, or a flash that changes the options, starts at log_level.
+  - platform: template
+    # What it does: How much the ESP32 logs at run time (not a spa setting). Kept across reboots.
+    name: "Log Level"
+    id: log_level_select
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_option: ${log_level}
+    options:
+      - "ERROR"
+      - "WARN"
+      - "INFO"
+      - "DEBUG"
+    set_action:
+      - lambda: |-
+          int lv = ESPHOME_LOG_LEVEL_INFO;
+          if (x == "ERROR") lv = ESPHOME_LOG_LEVEL_ERROR;
+          else if (x == "WARN") lv = ESPHOME_LOG_LEVEL_WARN;
+          else if (x == "DEBUG") lv = ESPHOME_LOG_LEVEL_DEBUG;
+          logger::global_logger->set_log_level(lv);
+          ESP_LOGI("spa", "Log level set to %s", x.c_str());
+
+  - platform: template
+    # What it does: Fahrenheit or Celsius shown on the panel and used for the setpoint (register 0x73, $S1).
+    name: "Temperature Units"
+    entity_category: config
+    id: neo_units_select
+    options:
+      - "Fahrenheit"
+      - "Celsius"
+    update_interval: 1s    # checked every second, sent on change or every refresh_s
+    lambda: |-
+      static std::string last; static uint32_t sent_ms = 0;
+      std::string v = id(celsius_mode) ? "Celsius" : "Fahrenheit";
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      # $S1,0,<00 F / 01 C>: the spa converts the setpoint too (a raw write to 0x73
+      # would not). The units announcement makes us ask for the new setpoint ($G7).
+      - lambda: |-
+          bool to_c = (x == "Celsius");
+          if (to_c == id(celsius_mode)) return;
+          id(neo_send)->execute(std::string(to_c ? "\044S1,0,01,!,AA,55" : "\044S1,0,00,!,AA,55"));
+
+  - platform: template
+    # What it does: Normal, Economy (the panel's Energy Saving: spa polls the water temperature less often) or Vacation (setpoint 60 F). Register 0x5D, $S4.
+    name: "Heat Mode"
+    id: neo_heat_mode_select
+    options:
+      - "Normal"
+      - "Economy"
+      - "Vacation"
+    update_interval: 1s    # checked every second, sent on change or every refresh_s
+    lambda: |-
+      static std::string last; static uint32_t sent_ms = 0;
+      std::string v = id(heat_mode) == 1 ? "Economy" : id(heat_mode) == 2 ? "Vacation" : "Normal";
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - script.execute:
+          id: neo_set_heat_mode
+          val: !lambda 'return x == "Economy" ? 1 : x == "Vacation" ? 2 : 0;'
+
+  # Panel lock, register 0x86. The panel's own lock menu sets it too (announced at once).
+  # Written with Misc Settings; the spa echoes it with $A7. Clearing it from here also
+  # gets out of Menu lock, which otherwise needs a power cycle.
+  - platform: template
+    # What it does: Locks the panel: none, panel, temperature only, or menu (register 0x86).
+    name: "Panel Lock"
+    entity_category: config
+    id: neo_lock_select
+    icon: mdi:lock
+    options:
+      - "Off"
+      - "Panel"
+      - "Temp"
+      - "Menu"
+    update_interval: 1s    # checked every second, sent on change or every refresh_s
+    lambda: |-
+      static std::string last; static uint32_t sent_ms = 0;
+      static const char *const names[] = {"Off", "Panel", "Temp", "Menu"};
+      if (id(lock_mode) < 0 || id(lock_mode) > 3) return {};   // not read from the spa yet
+      std::string v = names[id(lock_mode)];
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          int v = x == "Panel" ? 1 : x == "Temp" ? 2 : x == "Menu" ? 3 : 0;
+          if (id(regs_valid) && v == id(lock_mode)) return;   // already set: send nothing
+          char f[32];
+          snprintf(f, sizeof(f), "\044A9,1,01,86,%02X,!,AA,55", v);
+          id(neo_send)->execute(std::string(f));
+
+  # Panel language, register 0x75. Set from the panel menu too (announced at once).
+  - platform: template
+    # What it does: Panel language (register 0x75).
+    name: "Language"
+    id: neo_language_select
+    icon: mdi:translate
+    entity_category: config
+    options:
+      - "English"
+      - "Spanish"
+      - "French"
+      - "German"
+      - "Norwegian"
+      - "Italian"
+    update_interval: 1s    # checked every second, sent on change or every refresh_s
+    lambda: |-
+      static std::string last; static uint32_t sent_ms = 0;
+      static const char *const names[] = {"English", "Spanish", "French", "German", "Norwegian", "Italian"};
+      if (!id(regs_valid) || id(language) < 0 || id(language) > 5) return {};
+      std::string v = names[id(language)];
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          static const char *const names[] = {"English", "Spanish", "French", "German", "Norwegian", "Italian"};
+          int v = 0;
+          for (int i = 0; i < 6; i++) if (x == names[i]) v = i;
+          if (id(regs_valid) && v == id(language)) return;   // already set: send nothing
+          char f[32];
+          snprintf(f, sizeof(f), "\044A9,1,01,75,%02X,!,AA,55", v);
+          id(neo_send)->execute(std::string(f));
+
+# Filter cycles, No Heat Time and Silent Time as controls: start time and length. Values come from the spa's registers
+# (read every few minutes), so a change made on the panel shows up here too.
+datetime:
+  - platform: template
+    type: date
+    # What it does: Date the filter was last changed. Set it with the "Change Filter Now" button.
+    name: "Filter Last Changed"
+    id: filter_last_changed
+    entity_category: config
+    icon: mdi:calendar-check
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    type: time
+    # What it does: Start time of filter cycle 1 (registers 0x5F-0x63). Manual default 8:00 AM, 2 h.
+    name: "Filter Cycle 1 Start"
+    entity_category: config
+    icon: mdi:air-filter
+    update_interval: ${entity_refresh_s}s    # checked this often (entity_refresh_s), sent on change or every refresh_s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x60]);
+      t.minute = bcd(id(regs)[0x61]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x62]) * 60 + bcd(id(regs)[0x63]);
+          id(neo_set_filter)->execute(1, x.hour, x.minute, dur);
+
+  - platform: template
+    type: time
+    # What it does: Start time of filter cycle 2 (registers 0x64-0x68). Manual default 8:00 PM, 2 h.
+    name: "Filter Cycle 2 Start"
+    entity_category: config
+    icon: mdi:air-filter
+    update_interval: ${entity_refresh_s}s    # checked this often (entity_refresh_s), sent on change or every refresh_s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x65]);
+      t.minute = bcd(id(regs)[0x66]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x67]) * 60 + bcd(id(regs)[0x68]);
+          id(neo_set_filter)->execute(2, x.hour, x.minute, dur);
+
+  - platform: template
+    type: time
+    # What it does: Start time of filter cycle 3 (registers 0x69-0x6D). Manual default off.
+    name: "Filter Cycle 3 Start"
+    entity_category: config
+    icon: mdi:air-filter
+    update_interval: ${entity_refresh_s}s    # checked this often (entity_refresh_s), sent on change or every refresh_s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x6A]);
+      t.minute = bcd(id(regs)[0x6B]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x6C]) * 60 + bcd(id(regs)[0x6D]);
+          id(neo_set_filter)->execute(3, x.hour, x.minute, dur);
+
+  - platform: template
+    type: time
+    # What it does: Start time of filter cycle 4 (registers 0x6E-0x72). Manual default off.
+    name: "Filter Cycle 4 Start"
+    entity_category: config
+    icon: mdi:air-filter
+    update_interval: ${entity_refresh_s}s    # checked this often (entity_refresh_s), sent on change or every refresh_s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x6F]);
+      t.minute = bcd(id(regs)[0x70]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x71]) * 60 + bcd(id(regs)[0x72]);
+          id(neo_set_filter)->execute(4, x.hour, x.minute, dur);
+
+  - platform: template
+    type: time
+    # What it does: When the heater is blocked each day (registers 0x87-0x8B).
+    name: "No Heat Time Start"
+    entity_category: config
+    icon: mdi:clock-outline
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x88]);
+      t.minute = bcd(id(regs)[0x89]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x8A]) * 60 + bcd(id(regs)[0x8B]);
+          id(neo_set_sched)->execute(0x87, x.hour, x.minute, dur);
+
+  - platform: template
+    type: time
+    # What it does: When the quiet period starts each day: pumps and ozone stay off (registers 0x54-0x58).
+    name: "Silent Time Start"
+    entity_category: config
+    icon: mdi:clock-outline
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      ESPTime t{};
+      t.hour = bcd(id(regs)[0x55]);
+      t.minute = bcd(id(regs)[0x56]);
+      t.second = 0;
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = t.hour * 60 + t.minute;
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return t;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          int dur = bcd(id(regs)[0x57]) * 60 + bcd(id(regs)[0x58]);
+          id(neo_set_sched)->execute(0x54, x.hour, x.minute, dur);
+
+number:
+  - platform: template
+    # What it does: How many days a filter lasts before "Filter Change Required" turns on (default ${filter_change_default_days}).
+    name: "Filter Change Frequency"
+    id: filter_change_days
+    icon: mdi:calendar-refresh
+    entity_category: config
+    unit_of_measurement: days
+    min_value: 1
+    max_value: 730
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${filter_change_default_days}
+
+  # Energy Interval: probable register 0x59, minutes (240 = 4 h today). How often the spa wakes to check the water
+  # temperature (it runs Jet 1 low for 60 s; the manual suggests 15 min for cold climates). The owner wants 30 min.
+  # Writes register 0x59 with energy_interval_command (see the substitutions), with the usual read-back check.
+  # (Setting that substitution to UNCONFIRMED turns the number back into a pretend write.)
+  - platform: template
+    # What it does: How often the spa wakes to check temp (minutes; probable register 0x59).
+    name: "Energy Interval"
+    icon: mdi:timer-sand
+    entity_category: config
+    unit_of_measurement: min
+    min_value: 15
+    max_value: 240
+    step: 15
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      static int last = -1; static uint32_t sent_ms = 0;
+      int v = id(regs)[0x59];
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return (float) v;
+    set_action:
+      - lambda: |-
+          const int v = (int) x;
+          if (std::string("${energy_interval_command}") == "UNCONFIRMED") {
+            ESP_LOGW("spa", "PRETEND WRITE: Energy Interval -> %d min (command unconfirmed, nothing sent; suggested ${energy_interval_suggested_min} min)", v);
+            return;
+          }
+          char f[48];
+          const char *tpl = "${energy_interval_command}";   // "\044A9,1,01,59,%02X,!,AA,55": register 0x59 = minutes in hex
+          snprintf(f, sizeof(f), tpl, v);
+          id(neo_send)->execute(std::string(f));
+
+  - platform: template
+    # What it does: How long the heater is blocked after No Heat Time Start, in minutes.
+    name: "No Heat Time Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x8A]) * 60 + bcd(id(regs)[0x8B]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_sched)->execute(0x87, bcd(id(regs)[0x88]), bcd(id(regs)[0x89]), (int) x);
+
+  - platform: template
+    # What it does: How long the quiet period lasts after Silent Time Start, in minutes.
+    name: "Silent Time Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x57]) * 60 + bcd(id(regs)[0x58]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_sched)->execute(0x54, bcd(id(regs)[0x55]), bcd(id(regs)[0x56]), (int) x);
+
+  - platform: template
+    # What it does: Length of filter cycle 1 in minutes (0 = off; a purge cycle runs when FC1/FC2 length is zero).
+    name: "Filter Cycle 1 Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x62]) * 60 + bcd(id(regs)[0x63]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_filter)->execute(1, bcd(id(regs)[0x60]), bcd(id(regs)[0x61]), (int) x);
+
+  - platform: template
+    # What it does: Length of filter cycle 2 in minutes (0 = off).
+    name: "Filter Cycle 2 Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x67]) * 60 + bcd(id(regs)[0x68]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_filter)->execute(2, bcd(id(regs)[0x65]), bcd(id(regs)[0x66]), (int) x);
+
+  - platform: template
+    # What it does: Length of filter cycle 3 in minutes (0 = off).
+    name: "Filter Cycle 3 Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x6C]) * 60 + bcd(id(regs)[0x6D]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_filter)->execute(3, bcd(id(regs)[0x6A]), bcd(id(regs)[0x6B]), (int) x);
+
+  - platform: template
+    # What it does: Length of filter cycle 4 in minutes (0 = off).
+    name: "Filter Cycle 4 Length"
+    entity_category: config
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1439
+    step: 5
+    mode: box
+    update_interval: ${entity_refresh_s}s
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+      static float last = -1; static uint32_t sent_ms = 0;
+      float v = (float) (bcd(id(regs)[0x71]) * 60 + bcd(id(regs)[0x72]));
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+    set_action:
+      - lambda: |-
+          auto bcd = [](uint8_t x) { return (x >> 4) * 10 + (x & 0x0F); };
+          id(neo_set_filter)->execute(4, bcd(id(regs)[0x6F]), bcd(id(regs)[0x70]), (int) x);
+
+button:
+  - platform: template
+    # What it does: Press when you change the filter: sets "Filter Last Changed" to today (needs HA time).
+    name: "Change Filter Now"
+    entity_category: config
+    icon: mdi:air-filter
+    on_press:
+      - lambda: |-
+          auto now = id(ha_time).now();
+          if (!now.is_valid()) { ESP_LOGW("spa", "Change Filter Now: HA time is not synced yet, nothing changed"); return; }
+          auto call = id(filter_last_changed).make_call();
+          call.set_date(now.year, now.month, now.day_of_month);
+          call.perform();
+          ESP_LOGI("spa", "Filter change recorded for %04d-%02d-%02d", now.year, now.month, now.day_of_month);
+
+  - platform: template
+    # What it does: Resets ALL spa settings to factory defaults. Does nothing unless "Confirm Factory Reset" is on. Sends nothing until the command is known.
+    name: "Reset To Factory Default"
+    entity_category: config
+    icon: mdi:factory
+    on_press:
+      - lambda: |-
+          if (!id(factory_confirm).state) {
+            ESP_LOGW("spa", "Factory reset ignored: turn on Confirm Factory Reset first (it turns itself off after ${factory_confirm_s} s)");
+            return;
+          }
+          id(factory_confirm).turn_off();
+          if (std::string("${factory_reset_command}") == "UNCONFIRMED") {
+            ESP_LOGW("spa", "PRETEND: factory reset (command unconfirmed, nothing sent)");
+            return;
+          }
+          ESP_LOGW("spa", "Factory reset: sending ${factory_reset_command}");
+          id(neo_send)->execute(std::string("${factory_reset_command}"));   // neo_send sends nothing in Learning Mode
+
+  # Reboots the ESP32 only (not the spa). Shows under Configuration on the device page.
+  - platform: restart
+    # What it does: Reboots the ESP32 only, not the spa.
+    name: "Restart ESP32"
+    entity_category: config
+
+sensor:
+  - platform: template
+    name: "Water Temperature"
+    id: neo_water_temp
+    internal: true   # not sent to HA (the climate card shows it); Freeze Warning and High Water Temperature read it
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    unit_of_measurement: "°F"
+    update_interval: ${refresh_s}s   # also sent at once when a status frame changes it
+    # always reported in °F to HA, whatever units the panel shows
+    lambda: |-
+      if (!id(bus_ok)) return NAN;
+      return id(celsius_mode) ? id(current_temp) * 9.0f / 5.0f + 32.0f : id(current_temp);
+
+  - platform: template
+    id: neo_water_temp_c
+    internal: true
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: ${refresh_s}s
+    lambda: |-
+      if (!id(bus_ok)) return NAN;
+      return id(celsius_mode) ? id(current_temp)
+                              : (id(current_temp) - 32.0f) * 5.0f / 9.0f;
+
+  - platform: template
+    name: "Target Temperature"
+    id: neo_target_temp
+    device_class: temperature
+    accuracy_decimals: 1
+    unit_of_measurement: "°F"
+    update_interval: ${refresh_s}s
+    lambda: |-
+      if (!id(bus_ok)) return NAN;
+      return id(celsius_mode) ? id(setpoint) * 9.0f / 5.0f + 32.0f : id(setpoint);
+
+  - platform: template
+    name: "Active Filter Cycle"
+    id: neo_filter_cycle_sensor
+    state_class: measurement   # with accuracy_decimals 0, HA shows a whole number
+    accuracy_decimals: 0
+    update_interval: ${refresh_s}s
+    lambda: if (!id(bus_ok)) return NAN; return id(filter_cycle);
+
+  - platform: template
+    name: "Corrupt Frames"
+    accuracy_decimals: 0
+    state_class: total_increasing   # a counter; gives HA a whole number (restarts from 0 with the ESP32)
+    entity_category: diagnostic
+    update_interval: ${refresh_s}s
+    lambda: return id(bad_packet_count);
+
+  - platform: template
+    name: "Unknown Messages"
+    accuracy_decimals: 0
+    state_class: total_increasing   # a counter; gives HA a whole number (restarts from 0 with the ESP32)
+    entity_category: diagnostic
+    update_interval: ${refresh_s}s
+    lambda: return id(unknown_msg_count);
+
+  # When the ESP32 last started, sent once per boot (HA shows "x hours ago").
+  # The default seconds counter would write a row to HA every minute.
+  - platform: uptime
+    type: timestamp
+    name: "Last ESP32 Boot"
+    time_id: ha_time
+    entity_category: diagnostic
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 10s
+    entity_category: diagnostic
+    filters:
+      - sliding_window_moving_average:   # 1-minute average of six 10 s readings
+          window_size: 6
+          send_every: 6
+      - delta: ${wifi_delta_db}          # then only when the average moves this many dB
+
+binary_sensor:
+  # On when more days than "Filter Change Frequency" have passed since "Filter Last Changed" (the date is set by the
+  # "Change Filter Now" button). Off, with a log line, while the date has never been set. Re-checked every minute.
+  - platform: template
+    # What it does: On when the filter is older than Filter Change Frequency days.
+    name: "Filter Change Required"
+    id: bs_filter_change
+    device_class: problem
+    icon: mdi:air-filter
+    lambda: |-
+      auto now = id(ha_time).now();
+      auto *d = id(filter_last_changed);
+      static bool warned = false;
+      if (!d->has_state()) {
+        if (!warned) { warned = true; ESP_LOGW("spa", "Filter Change Required stays off: Filter Last Changed has never been set (press Change Filter Now)"); }
+        return false;
+      }
+      if (!now.is_valid()) return {};
+      return neo_days_from_civil(now.year, now.month, now.day_of_month) - neo_days_from_civil(d->year, d->month, d->day) > (int) id(filter_change_days).state;
+
+  # On while the spa's No Heat Time / Silent Time schedule is running, worked out from the
+  # schedule registers (days, start, length; BCD) and HA's clock. For history graphs.
+  - platform: template
+    name: "No Heat Time Active"
+    id: bs_noheat_active
+    icon: mdi:fire-off
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      return neo_sched_active(id(regs), 0x87, id(ha_time).now());
+    on_press:
+      - lambda: ESP_LOGI("spa", "No Heat Time starting");
+    on_release:
+      - lambda: |-
+          if (id(regs)[0x8A] != 0 || id(regs)[0x8B] != 0) ESP_LOGI("spa", "No Heat Time ending");   // length 0 = not used: no log
+  - platform: template
+    name: "Silent Time Active"
+    id: bs_silent_active
+    icon: mdi:volume-off
+    lambda: |-
+      if (!id(regs_valid)) return {};
+      return neo_sched_active(id(regs), 0x54, id(ha_time).now());
+    on_press:
+      - lambda: ESP_LOGI("spa", "Silent Time starting");
+    on_release:
+      - lambda: |-
+          if (id(regs)[0x57] != 0 || id(regs)[0x58] != 0) ESP_LOGI("spa", "Silent Time ending");   // length 0 = not used: no log
+
+  - platform: template
+    name: "At Target Temperature"
+    id: bs_at_target
+    lambda: if (!id(bus_ok)) return {}; return id(at_setpoint);
+
+  - platform: template
+    name: "Ozone"
+    id: bs_ozone
+    lambda: if (!id(bus_ok)) return {}; return id(ozone_on);
+
+  - platform: template
+    name: "Recirculation Active"   # Jet 1 on low speed, run by the spa itself
+    id: bs_recirc
+    lambda: if (!id(bus_ok)) return {}; return id(pump_recirc);
+
+  - platform: template
+    name: "Energy Interval Run"   # the spa's own 60 s Jet 1 low temperature check, every Energy Interval (4 h now; $G0 <filter> bit 3). Was "Mandatory Recirculation".
+    id: bs_mand_recirc
+    lambda: if (!id(bus_ok)) return {}; return id(mand_recirc);
+
+  - platform: template
+    name: "Priming"
+    id: bs_priming
+    lambda: if (!id(bus_ok)) return {}; return id(priming);
+
+  # ---- Fault detectors (Dec 12: the spa tripped its heater overheat limit after a power-up because the
+  # circulation pump never started after priming; the temperature then froze and jets/light were ignored).
+  # Each one is ON only while the condition holds; Home Assistant raises a critical alarm when one turns ON.
+  - platform: template
+    name: "Unknown Status Bits"   # an undocumented bit in a $G0 field was set in the last 60 s (learn mode; the WARN log names it)
+    id: bs_unknown_bits
+    device_class: problem
+    lambda: |-
+      if (!id(bus_ok)) return {};
+      return id(unk_bits_ms) != 0 && millis() - id(unk_bits_ms) < ${unknown_bits_s} * 1000UL;
+
+  - platform: template
+    name: "Heater Overheat (Probable)"   # <mode> bit 0x02 of $G0 (Dec 12: mode 03, panel showed "Heater Overheat, press RETURN"; cleared by a power cycle)
+    id: bs_heater_overheat
+    device_class: problem
+    lambda: if (!id(bus_ok)) return {}; return (id(f2_raw) & 0x02) != 0;
+
+  - platform: template
+    name: "Heating Without Pump"   # heater on for 60 s with no pump running (recirculate, Jet 1, Jet 2)
+    id: bs_potential_overheat
+    device_class: problem
+    on_press:
+      - lambda: |-
+          ESP_LOGW("spa", "Heating Without Pump ON: heater stage %d, no pump running for ${heater_no_pump_s} s", (int) id(heater_stage));
+    on_release:
+      - lambda: |-
+          ESP_LOGI("spa", "Heating Without Pump cleared");
+    lambda: |-
+      static uint32_t since = 0;
+      if (!id(bus_ok)) { since = 0; return {}; }
+      const bool pumps = id(pump_recirc) || id(pump1) || id(pump2);
+      if (id(heater_stage) > 0 && !pumps) {
+        if (since == 0) since = millis();
+        return millis() - since >= ${heater_no_pump_s} * 1000UL;
+      }
+      since = 0;
+      return false;
+
+  - platform: template
+    name: "Recirculation Failure"   # priming ended and no pump started within 60 s; or a filter cycle / mandatory recirculation runs without a pump for 60 s
+    id: bs_recirc_failure
+    device_class: problem
+    on_press:
+      - lambda: |-
+          ESP_LOGW("spa", "Recirculation Failure ON: no pump for ${recirc_fail_s} s (filter cycle %d, Energy Interval run %s)",
+                         (int) id(filter_cycle), id(mand_recirc) ? "on" : "off");
+    on_release:
+      - lambda: |-
+          ESP_LOGI("spa", "Recirculation Failure cleared");
+    lambda: |-
+      static uint32_t since = 0;
+      static bool was_priming = false, after_prime = false;
+      static uint32_t prime_end = 0;
+      if (!id(bus_ok)) { since = 0; after_prime = false; return {}; }
+      const bool pumps = id(pump_recirc) || id(pump1) || id(pump2);
+      if (was_priming && !id(priming)) { after_prime = true; prime_end = millis(); }
+      was_priming = id(priming);
+      if (id(priming) || pumps) after_prime = false;
+      const bool expect_pump = id(mand_recirc) || id(filter_cycle) > 0;
+      if (expect_pump && !pumps) { if (since == 0) since = millis(); } else since = 0;
+      const bool late = after_prime && millis() - prime_end >= ${recirc_fail_s} * 1000UL;
+      const bool idle_run = since != 0 && millis() - since >= ${recirc_fail_s} * 1000UL;
+      return late || idle_run;
+
+  - platform: template
+    # What it does: On when the spa water reads below ${freeze_warn_f} F; off again at ${freeze_clear_f} F or above. For an Alert2 alarm.
+    # CAVEAT: the spa's temperature reading freezes while the pump is off, so this only sees cooling after a pump has run
+    # (filter cycle, Energy Interval run, heating, a jet, or the spa's own freeze protection that runs the pumps).
+    # Between runs it shows the last reading, so it can lag by up to one Energy Interval.
+    # With no valid reading (bus silent) the state is left alone and never turned on.
+    name: "Freeze Warning"
+    id: bs_freeze_warning
+    device_class: problem   # shows OK / Problem
+    icon: mdi:snowflake-alert
+    lambda: |-
+      static bool on = false;
+      const float t = id(neo_water_temp).state;   // always degrees F whatever the panel shows, NaN while the bus is silent
+      if (std::isnan(t)) return on ? true : false;   // no valid reading: keep the last state (starts off)
+      if (!on && t < ${freeze_warn_f}) {
+        on = true;
+        ESP_LOGW("spa", "Freeze Warning ON: water reads %.1f F (below ${freeze_warn_f} F)", t);
+      } else if (on && t >= ${freeze_clear_f}) {
+        on = false;
+        ESP_LOGI("spa", "Freeze Warning cleared: water reads %.1f F (at or above ${freeze_clear_f} F)", t);
+      }
+      return on;
+
+  - platform: template
+    # What it does: On when the spa water reads above ${high_water_temp_f} F; off again at 1 F below that. Counts as a Critical Hot Tub Alarm.
+    # With no valid reading (bus silent) the state is left alone and never turned on.
+    name: "High Water Temperature"
+    id: bs_high_water_temp
+    device_class: problem   # shows OK / Problem
+    icon: mdi:thermometer-alert
+    lambda: |-
+      static bool on = false;
+      const float t = id(neo_water_temp).state;   // degrees F, NaN while the bus is silent
+      if (std::isnan(t)) return on ? true : false;
+      if (!on && t > ${high_water_temp_f}) {
+        on = true;
+        ESP_LOGW("spa", "High Water Temperature ON: water reads %.1f F (above ${high_water_temp_f} F)", t);
+      } else if (on && t <= ${high_water_temp_f} - 1) {
+        on = false;
+        ESP_LOGI("spa", "High Water Temperature cleared: water reads %.1f F", t);
+      }
+      return on;
+
+  - platform: template
+    # What it does: On while any included alarm is active (see the alarm_include_* settings). Alert2 / automations can use this one entity
+    # with Hot Tub Alarm Level and Hot Tub Alarms instead of one rule per fault.
+    name: "Hot Tub Alarm"
+    id: bs_hot_tub_alarm
+    device_class: problem
+    icon: mdi:alert-circle
+
+  - platform: template
+    name: "Commands Ignored"   # two jet/light key presses in a row changed nothing (spa locked out?)
+    id: bs_cmds_ignored
+    device_class: problem
+    on_press:
+      - lambda: |-
+          ESP_LOGW("spa", "Commands Ignored ON: %d key presses in a row changed nothing", (int) id(key_fails));
+    on_release:
+      - lambda: |-
+          ESP_LOGI("spa", "Commands Ignored cleared");
+    lambda: if (!id(bus_ok)) return {}; return id(key_fails) >= 2;
+
+  - platform: template
+    name: "Filter Cycle Failure"   # a filter cycle should be running (2 min after its start) but the status says none
+    id: bs_filter_fail
+    device_class: problem
+    on_press:
+      - lambda: |-
+          ESP_LOGW("spa", "Filter Cycle Failure ON: a filter cycle is scheduled now but the spa shows none (${filter_fail_s} s)");
+    on_release:
+      - lambda: |-
+          ESP_LOGI("spa", "Filter Cycle Failure cleared");
+    lambda: |-
+      static uint32_t since = 0;
+      if (!id(bus_ok) || !id(regs_valid)) { since = 0; return {}; }
+      auto now = id(ha_time).now();
+      bool expected = false;
+      for (int base : {0x5F, 0x64, 0x69, 0x6E}) if (neo_sched_active(id(regs), base, now)) expected = true;
+      if (neo_sched_active(id(regs), 0x54, now) || id(serenity) || id(priming)) expected = false;   // Silent Time, Serenity
+      if (expected && id(filter_cycle) == 0) {
+        if (since == 0) since = millis();
+        return millis() - since >= ${filter_fail_s} * 1000UL;
+      }
+      since = 0;
+      return false;
+
+  - platform: template
+    name: "Bus Active"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: return id(bus_ok);
+
+  - platform: template
+    name: "Config Loaded"
+    entity_category: diagnostic
+    lambda: return id(regs_valid);
+
+  - platform: template
+    name: "Last Command Acked"
+    entity_category: diagnostic
+    lambda: |-
+      return id(last_ack_ms) > 0 && (millis() - id(last_ack_ms)) < ${ack_ok_s} * 1000UL;
+
+text:
+  - platform: template
+    # What it does: A label you type before pressing a panel button in Learning Mode; the log then compares with the last time you used the same label.
+    name: "Learn Note"
+    id: learn_note_text
+    mode: text
+    optimistic: true
+    max_length: 40
+    entity_category: config
+
+text_sensor:
+  # What it does: The highest severity among the active included alarms: None, Reminder, Warning or Critical. Updated within 1 s of a change.
+  - platform: template
+    name: "Hot Tub Alarm Level"
+    id: ts_alarm_level
+    icon: mdi:alert-decagram
+  # What it does: The names of the active included alarms, comma-separated (Critical first, then Warning, then Reminder), or "None". Use it as the text of a phone alert.
+  - platform: template
+    name: "Hot Tub Alarms"
+    id: ts_alarm_names
+    icon: mdi:alert-circle-outline
+  # Heater stage from the status frame: Low = start-up (110 V, one bar on the panel),
+  # High = full power (220 V, three bars), about 4.5 min after start-up. For the card icon;
+  # the Heating binary sensor is on for both.
+  - platform: template
+    name: "Heater"
+    id: neo_heater_text
+    icon: mdi:heating-coil
+    update_interval: 1s    # checked every second, sent on change or every refresh_s
+    lambda: |-
+      static std::string last; static uint32_t sent_ms = 0;
+      std::string v = !id(bus_ok) ? "Unknown" : id(heater_stage) == 2 ? "High" : id(heater_stage) == 1 ? "Low" : "Off";
+      if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
+      last = v; sent_ms = millis();
+      return v;
+
+  - platform: template
+    name: "Clock Format"
+    entity_category: diagnostic
+    update_interval: ${refresh_s}s
+    lambda: |-
+      return id(clock_24h) ? std::string("24-hour") : std::string("12-hour");
+
+  # When the spa last restarted: from its boot dump, or its boot counter changing (which also
+  # catches a reboot while the ESP32 was off). Text in ISO form, so it keeps full precision;
+  # only a change is recorded in HA.
+  - platform: template
+    name: "Last Spa Boot"
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: ${refresh_s}s
+    lambda: |-
+      if (id(last_spa_boot_epoch) == 0) return {};
+      time_t t = (time_t) id(last_spa_boot_epoch);
+      char s[32];
+      strftime(s, sizeof(s), "%Y-%m-%dT%H:%M:%S+00:00", gmtime(&t));
+      return {std::string(s)};
+
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      entity_category: diagnostic

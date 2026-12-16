@@ -1,0 +1,22 @@
+# accessory_switch.yaml - ONE on/off switch for a cycle accessory (used when show_jet1_as_multispeed_fan is "false").
+# Needs accessory.yaml (state, goto script). The switch means HIGH: it is ON only while the accessory is at High,
+# and OFF at Off or Low. (Low is shown by the separate read-only sensor, "Recirculation Active" for Jet 1.)
+# It goes unknown when the spa is not answering.
+# Turning it ON presses the panel key until High is reached (one press from Low, two from Off, max 4, each press checked
+# against the next status frame). Turning it OFF from High presses until Off. If it is turned off while the spa is at Low,
+# nothing is pressed (the switch already showed off) and a log line says so.
+switch:
+  - platform: template
+    # What it does: ${name}: on at High only. Turn on = press until High, turn off = press until Off. Low is shown by Recirculation Active.
+    name: "${name}"
+    id: ${id}_switch
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    lambda: |-
+      if (!id(bus_ok)) return {};
+      return id(${id}_state) == 2;
+    turn_on_action:
+      - lambda: id(${id}_goto)->execute(2);
+    turn_off_action:
+      - lambda: |-
+          if (id(${id}_state) == 2) id(${id}_goto)->execute(0);
+          else if (id(${id}_state) == 1) ESP_LOGI("spa", "${name}: switched off while at Low, nothing pressed");
