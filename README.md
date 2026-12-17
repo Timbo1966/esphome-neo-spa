@@ -178,6 +178,8 @@ The card above is one `custom:vertical-stack-in-card` with a photo background, t
 **Before you use it:** the entity ids assume the device is named "Hot Tub" (`switch.hot_tub_light`). If yours differ, replace the prefix. Replace `YOUR_DEVICE_ID` in the title with your device's id (open the device page and copy the last part of the URL), and change the title text "My Hot Tub" to your own. The status circles' hover texts, colours and sizes are card-mod CSS you can change in the same file. The last three cards are the alarm icon: a red pulsing circle for a Critical Hot Tub Alarm, an orange, slower-pulsing one for a Warning and a blue "i", slowest, for a Reminder, each hidden (taking no space) when Hot Tub Alarm is off; the hover text is the Hot Tub Alarms sensor and a tap opens your alarms page (change `/lovelace/alarms`).
 
 <details>
+<summary>Sample card YAML (click to expand)</summary>
+  
 ```yaml
 type: custom:vertical-stack-in-card
 grid_options:
@@ -520,6 +522,7 @@ cards:
       ha-card:hover::after { content: '{{ level | upper }}: {{ txt }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
       :host { position: absolute; bottom: 76px; right: 51px; width: 37px; z-index: 3; display: {{ 'block' if on and level == 'Reminder' else 'none' }}; }
 ```
+
 </details>
 
 ## Pipe freeze protection
