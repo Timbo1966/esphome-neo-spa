@@ -1,0 +1,339 @@
+type: custom:vertical-stack-in-card
+grid_options:
+  columns: 12
+card_mod:
+  style: 'ha-card { position: relative; background: url(''/local/hot-tub.jpg'') center / cover no-repeat !important; }'
+cards:
+- type: thermostat
+  entity: climate.hot_tub
+  name: ''
+  show_current_as_primary: true
+  card_mod:
+    style:
+      .: |-
+        ha-card { padding-right: 52px !important; background: transparent !important; box-shadow: none !important; text-shadow: 0 0 4px rgba(255,255,255,0.9); }
+        .more-info { position: absolute !important; top: 8px !important; right: 6px !important; inset-inline-end: 6px !important; width: 28px !important; height: 28px !important; padding: 0 !important; margin: 0 !important; border-radius: 50% !important; background: rgba(255,255,255,0.5) !important; color: #000 !important; display: flex !important; align-items: center; justify-content: center; --mdc-icon-button-size: 28px; --ha-icon-button-size: 28px; --mdc-icon-size: 19px; }
+      ha-state-control-climate-temperature$: |-
+        .info { background: none !important; padding: 0 !important; }
+        .info > * { background: rgba(255,255,255,0.7); border-radius: 10px; padding: 2px 12px; width: fit-content !important; max-width: fit-content !important; display: flex; justify-content: center; align-items: center; margin: 3px auto !important; }
+        .main, .main ha-big-number { font-size: 48px !important; line-height: 54px !important; }
+      ha-state-control-climate-temperature$ ha-control-circular-slider$: |-
+        .background { opacity: 0.75 !important; }
+        .arc-colored { opacity: 0.75 !important; }
+      ha-state-control-climate-temperature$ ha-big-number$: ':host, .value, .main { font-size: 48px !important; line-height: 54px !important; }'
+- type: button
+  show_name: false
+  show_state: false
+  show_icon: true
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if states('sensor.hot_tub_heater') in ['Low','High'] else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; transform: scale(1.25); }
+      ha-card:hover::after { content: '{{ 'Heater is on' if states('sensor.hot_tub_heater') in ['Low','High'] else 'Heater is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: scale(1.25) !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 57px; right: 6px; width: 28px; z-index: 2; }
+  entity: sensor.hot_tub_heater
+  icon: mdi:fire
+  icon_height: 19px
+- type: button
+  show_name: false
+  show_state: false
+  show_icon: true
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if states('sensor.hot_tub_active_filter_cycle') | int(0) > 0 else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ 'Filter cycle is on' if states('sensor.hot_tub_active_filter_cycle') | int(0) > 0 else 'Filter cycle is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: none !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 91px; right: 6px; width: 28px; z-index: 2; }
+  entity: sensor.hot_tub_active_filter_cycle
+  icon: mdi:air-filter
+  icon_height: 19px
+- type: button
+  show_name: false
+  show_state: false
+  show_icon: true
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if is_state('binary_sensor.hot_tub_recirculation_active','on') else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ 'Recirculation is on' if is_state('binary_sensor.hot_tub_recirculation_active','on') else 'Recirculation is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: none !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 125px; right: 6px; width: 28px; z-index: 2; }
+  entity: binary_sensor.hot_tub_recirculation_active
+  icon: mdi:sync
+  icon_height: 19px
+- type: button
+  show_name: true
+  show_state: false
+  show_icon: false
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if is_state('binary_sensor.hot_tub_ozone','on') else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 18px; display: flex; }
+      ha-card:hover::after { content: '{{ 'Ozone is on' if is_state('binary_sensor.hot_tub_ozone','on') else 'Ozone is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: none !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 159px; right: 6px; width: 28px; z-index: 2; }
+  entity: binary_sensor.hot_tub_ozone
+  name: Oz
+- type: button
+  show_name: false
+  show_state: false
+  show_icon: true
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if is_state('binary_sensor.hot_tub_priming','on') else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; transform: scale(1.5); }
+      ha-card:hover::after { content: '{{ 'Priming is on' if is_state('binary_sensor.hot_tub_priming','on') else 'Priming is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: scale(1.5) !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 193px; right: 6px; width: 28px; z-index: 2; }
+  entity: binary_sensor.hot_tub_priming
+  icon: mdi:water-sync
+  icon_height: 19px
+- type: button
+  show_name: false
+  show_state: false
+  show_icon: true
+  tap_action:
+    action: none
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 7px !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #000;
+        background: {{ 'rgb(255,255,255)' if is_state('binary_sensor.hot_tub_bus_active','on') else 'rgba(255,255,255,0.5)' }} !important; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ 'Hot tub connection is on' if is_state('binary_sensor.hot_tub_bus_active','on') else 'Hot tub connection is off' }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      ha-card { cursor: default !important; }
+      ha-ripple { display: none !important; }
+      :host(:active) ha-state-icon, ha-card:focus-visible ha-state-icon { transform: none !important; }
+      ha-state-icon { transition: none !important; }
+      :host { position: absolute; top: 227px; right: 6px; width: 28px; z-index: 2; }
+  entity: binary_sensor.hot_tub_bus_active
+  icon: mdi:lan-connect
+  icon_height: 19px
+- type: custom:mushroom-chips-card
+  chips:
+  - type: template
+    content: My Hot Tub
+    tap_action:
+      action: navigate
+      navigation_path: /config/devices/device/YOUR_DEVICE_ID
+  card_mod:
+    style: |-
+      ha-card { position: absolute; top: 6px; left: 6px; width: auto; max-width: 70%; z-index: 2; background: none !important; box-shadow: none !important; border: none !important; --chip-background: rgba(255,255,255,0.7); --chip-border-width: 0; --chip-box-shadow: none; --chip-icon-size: 26px; }
+      .chip-container > *:nth-child(1) { --chip-font-size: 16px; --chip-height: 32px; font-weight: 600; color: rgb(0,0,0); }
+      .chip-container { flex-direction: column; align-items: flex-start; gap: 4px; }
+      .chip-container > * { position: relative; }
+      .chip-container ha-icon, .chip-container span { filter: drop-shadow(0 0 2px rgba(255,255,255,0.95)) drop-shadow(0 0 3px rgba(0,0,0,0.55)); }
+- type: horizontal-stack
+  cards:
+  - type: button
+    entity: switch.hot_tub_light
+    icon: mdi:lightbulb
+    icon_height: 19px
+    show_name: false
+    show_state: false
+    tap_action:
+      action: toggle
+    hold_action:
+      action: none
+    card_mod:
+      style: |-
+        ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 0 9px 14px !important;  border-radius: 50% !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; filter: drop-shadow(0 0 2px rgba(255,255,255,0.9));
+          background: {{ 'rgba(0,188,212,0.6)' if is_state('switch.hot_tub_light','on') else 'rgba(178,235,242,0.6)' }} !important; }
+        ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+        ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+        ha-card:hover::after { content: '{{ 'Light is on' if is_state('switch.hot_tub_light','on') else 'Light is off' }}'; position: absolute; bottom: 110%; left: 50%; transform: translateX(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+        :host { flex: 0 0 auto !important; align-self: flex-end; }
+  - type: button
+    entity: switch.hot_tub_jet_1
+    icon: mdi:fan-speed-1
+    icon_height: 19px
+    show_name: false
+    show_state: false
+    tap_action:
+      action: toggle
+    hold_action:
+      action: none
+    card_mod:
+      style: |-
+        ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 0 9px 0px !important;  border-radius: 50% !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; filter: drop-shadow(0 0 2px rgba(255,255,255,0.9));
+          background: {{ 'rgba(0,188,212,0.6)' if is_state('switch.hot_tub_jet_1','on') else 'rgba(178,235,242,0.6)' }} !important; }
+        ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+        ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+        ha-card:hover::after { content: '{{ 'Jet 1 is on' if is_state('switch.hot_tub_jet_1','on') else 'Jet 1 is off' }}'; position: absolute; bottom: 110%; left: 50%; transform: translateX(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+        :host { flex: 0 0 auto !important; align-self: flex-end; }
+  - type: button
+    entity: switch.hot_tub_jet_2
+    icon: mdi:fan-speed-2
+    icon_height: 19px
+    show_name: false
+    show_state: false
+    tap_action:
+      action: toggle
+    hold_action:
+      action: none
+    card_mod:
+      style: |-
+        ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 0 9px 0px !important;  border-radius: 50% !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; filter: drop-shadow(0 0 2px rgba(255,255,255,0.9));
+          background: {{ 'rgba(0,188,212,0.6)' if is_state('switch.hot_tub_jet_2','on') else 'rgba(178,235,242,0.6)' }} !important; }
+        ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+        ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+        ha-card:hover::after { content: '{{ 'Jet 2 is on' if is_state('switch.hot_tub_jet_2','on') else 'Jet 2 is off' }}'; position: absolute; bottom: 110%; left: 50%; transform: translateX(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+        :host { flex: 0 0 auto !important; align-self: flex-end; }
+  - type: button
+    entity: switch.hot_tub_serenity
+    icon: mdi:meditation
+    icon_height: 19px
+    show_name: false
+    show_state: false
+    tap_action:
+      action: toggle
+    hold_action:
+      action: none
+    card_mod:
+      style: |-
+        ha-card { position: relative; overflow: visible !important; width: 28px !important; height: 28px !important; min-height: 0 !important; padding: 0 !important; margin: 0 0 9px 0px !important;  border-radius: 50% !important; box-shadow: none !important; border: none !important; display: flex !important; align-items: center; justify-content: center; filter: drop-shadow(0 0 2px rgba(255,255,255,0.9));
+          background: {{ 'rgba(0,188,212,0.6)' if is_state('switch.hot_tub_serenity','on') else 'rgba(178,235,242,0.6)' }} !important; }
+        ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+        ha-state-icon, ha-icon { color: #000 !important; --mdc-icon-size: 19px; width: 19px; height: 19px; min-width: 19px; min-height: 19px; flex: 0 0 19px; padding: 0 !important; margin: 0 !important; display: flex; align-items: center; justify-content: center; }
+        ha-card:hover::after { content: '{{ 'Serenity is on' if is_state('switch.hot_tub_serenity','on') else 'Serenity is off' }}'; position: absolute; bottom: 110%; left: 50%; transform: translateX(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+        :host { flex: 0 0 auto !important; align-self: flex-end; }
+- type: custom:bubble-card
+  card_type: select
+  entity: select.hot_tub_heat_mode
+  name: Mode
+  icon: mdi:fire
+  show_state: true
+  card_layout: normal
+  styles: |-
+    ha-card { --row-height: 30px; min-height: 30px !important; height: 30px !important; --bubble-main-background-color: rgba(255,255,255,0.5) !important; --bubble-select-background-color: rgba(255,255,255,0.5) !important; }
+    .bubble-container { background: rgba(255,255,255,0.5) !important; border-radius: 15px !important; height: 30px !important; min-height: 30px !important; box-shadow: none !important; }
+    .bubble-background { opacity: 0 !important; }
+    .bubble-name, .bubble-state { color: #111 !important; }
+    .bubble-icon-container { width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
+    .bubble-icon { --mdc-icon-size: 16px !important; }
+    .bubble-name { font-size: 12px !important; line-height: 13px !important; }
+    .bubble-state { font-size: 11px !important; line-height: 12px !important; }
+    .bubble-dropdown-container { width: 24px !important; height: 24px !important; }
+    .bubble-dropdown-arrow { width: 24px !important; height: 24px !important; --mdc-icon-size: 16px !important; }
+    .bubble-dropdown-select { height: 24px !important; }
+  card_mod:
+    style: |-
+      ha-card { background: none !important; box-shadow: none !important; border: none !important; margin: 0 8px 8px 0 !important; }
+      :host { position: absolute; right: 0; bottom: 0; width: 240px; z-index: 2; }
+- type: button
+  icon: mdi:alert-octagon
+  icon_height: 22px
+  show_name: false
+  show_state: false
+  tap_action:
+    action: navigate
+    navigation_path: /lovelace/alarms
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      {% set demo_level = '' %}
+      {% set demo_text = '' %}
+      {% set level = demo_level or states('sensor.hot_tub_alarm_level') %}
+      {% set on = demo_level != '' or is_state('binary_sensor.hot_tub_alarm','on') %}
+      {% set txt = demo_text or states('sensor.hot_tub_alarms') %}
+      @keyframes hta_pulse { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(211,47,47,0.95); } 50% { transform: scale(1.18); box-shadow: 0 0 15px 11px rgba(211,47,47,0.15); } }
+      ha-card { position: relative; overflow: visible !important; width: 37px !important; height: 37px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 50% !important; border: none !important; display: flex !important; align-items: center; justify-content: center; background: #d32f2f !important; animation: hta_pulse 1.2s ease-in-out infinite; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #fff !important; --mdc-icon-size: 22px; width: 22px; height: 22px; min-width: 22px; min-height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ level | upper }}: {{ txt }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      :host { position: absolute; bottom: 76px; right: 51px; width: 37px; z-index: 3; display: {{ 'block' if on and level == 'Critical' else 'none' }}; }
+- type: button
+  icon: mdi:alert
+  icon_height: 22px
+  show_name: false
+  show_state: false
+  tap_action:
+    action: navigate
+    navigation_path: /lovelace/alarms
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      {% set demo_level = '' %}
+      {% set demo_text = '' %}
+      {% set level = demo_level or states('sensor.hot_tub_alarm_level') %}
+      {% set on = demo_level != '' or is_state('binary_sensor.hot_tub_alarm','on') %}
+      {% set txt = demo_text or states('sensor.hot_tub_alarms') %}
+      @keyframes hta_pulse_w { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(245,124,0,0.95); } 50% { transform: scale(1.18); box-shadow: 0 0 15px 11px rgba(245,124,0,0.15); } }
+      ha-card { position: relative; overflow: visible !important; width: 37px !important; height: 37px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 50% !important; border: none !important; display: flex !important; align-items: center; justify-content: center; background: #f57c00 !important; animation: hta_pulse_w 2s ease-in-out infinite; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #fff !important; --mdc-icon-size: 22px; width: 22px; height: 22px; min-width: 22px; min-height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ level | upper }}: {{ txt }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      :host { position: absolute; bottom: 76px; right: 51px; width: 37px; z-index: 3; display: {{ 'block' if on and level == 'Warning' else 'none' }}; }
+- type: button
+  icon: mdi:information-variant
+  icon_height: 28px
+  show_name: false
+  show_state: false
+  tap_action:
+    action: navigate
+    navigation_path: /lovelace/alarms
+  hold_action:
+    action: none
+  card_mod:
+    style: |-
+      {% set demo_level = '' %}
+      {% set demo_text = '' %}
+      {% set level = demo_level or states('sensor.hot_tub_alarm_level') %}
+      {% set on = demo_level != '' or is_state('binary_sensor.hot_tub_alarm','on') %}
+      {% set txt = demo_text or states('sensor.hot_tub_alarms') %}
+      @keyframes hta_pulse_r { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(25,118,210,0.95); } 50% { transform: scale(1.18); box-shadow: 0 0 15px 11px rgba(25,118,210,0.15); } }
+      ha-card { position: relative; overflow: visible !important; width: 37px !important; height: 37px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 50% !important; border: none !important; display: flex !important; align-items: center; justify-content: center; background: #1976d2 !important; animation: hta_pulse_r 3s ease-in-out infinite; }
+      ha-card > *, ha-card .container, ha-card .content, ha-card .icon { padding: 0 !important; margin: 0 !important; }
+      ha-state-icon, ha-icon { color: #fff !important; --mdc-icon-size: 28px; width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex: 0 0 28px; filter: drop-shadow(0.4px 0 0 #fff) drop-shadow(-0.4px 0 0 #fff); display: flex; align-items: center; justify-content: center; }
+      ha-card:hover::after { content: '{{ level | upper }}: {{ txt }}'; position: absolute; right: 115%; top: 50%; transform: translateY(-50%); white-space: nowrap; background: rgba(33,33,33,0.9); color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 6px; z-index: 10; pointer-events: none; font-weight: normal; line-height: normal; }
+      :host { position: absolute; bottom: 76px; right: 51px; width: 37px; z-index: 3; display: {{ 'block' if on and level == 'Reminder' else 'none' }}; }
