@@ -16,21 +16,6 @@ substitutions:
   name: neo-hot-tub
   friendly_name: Hot Tub
 
-  # ---- HARDWARE ----
-  # ESP32 to RS485 pins (I used AtomS3 Lite and a MAX3485 board with hardware control)
-  # The board's TXD/RXD labels are from the ESP's side.
-  rs485_tx: GPIO7
-  rs485_rx: GPIO6
-  rs485_en: GPIO5          # board EN (DE + /RE tied): high = transmit
-
-  # ---- logging ----
-  log_level: INFO          # level at the first boot after a flash: ERROR, WARN, INFO or DEBUG (after that the Log Level select is remembered)
-
-  # ---- climate (degF) ----
-  temp_min:  "60"
-  temp_max:  "104"         # the panel enforces 104
-  temp_step: "1"
-
   # ---- polling (seconds) ----
   status_poll_s:   "5"     # ask for status ($G0) when none arrived for this long
   setpoint_poll_s: "60"    # ask for the setpoint ($G7) and the status ($G0) once a minute, whatever else arrived

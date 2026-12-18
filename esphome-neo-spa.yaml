@@ -1,9 +1,0 @@
-# Compatibility file - do not add anything here.
-#
-# Earlier versions of the README told users to include this file from their own device file:
-#   packages:
-#     waterway_neo: !include esphome-neo-spa/esphome-neo-spa.yaml
-# The firmware is now in esphome-neo-core.yaml. This file only pulls that in, so the old include
-# line keeps working. New installs should include esphome-neo-core.yaml directly.
-packages:
-  neo_core: !include esphome-neo-core.yaml

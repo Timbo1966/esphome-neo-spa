@@ -1,18 +1,29 @@
 # esphome-neo-spa.yaml.sample - a starting point for YOUR device file (the "wrapper").
 #
-# Copy this to your ESPHome config folder under your own name (for example hot-tub.yaml) and change every
+# Copy this to your ESPHome config folder under your own name (for example my-hot-tub.yaml) and change every
 # line marked  <-- CHANGE.  The wrapper holds only what is specific to your install: names, secrets, WiFi.
 # All the firmware lives in esphome-neo-core.yaml, which the "packages:" section below pulls in.
-# The author's own wrapper is NOT in this repository (it contains keys and passwords).
-#
-# Secrets: every secret below is a "!secret name". Put the real values in the "secrets.yaml" next to your
-# wrapper. Never put keys or passwords in this file or commit them.
+# Secrets: every secret below is a "!secret name". Put the real values in your own "secrets.yaml" in the ESPHome config dir
 
 substitutions:
   name: neo-hot-tub            # <-- CHANGE: device name on your network (lowercase, dashes, no spaces)
   friendly_name: Hot Tub       # <-- CHANGE: prefix of the entity names in Home Assistant
   log_level: INFO              # starting log level (ERROR / WARN / INFO / DEBUG); DEBUG logs every raw frame.
                                # It can be changed later from the "Log Level" select and is remembered.
+  
+  # ---- ESP32 to RS485 pins ----
+  # Enter the pins you used on your ESP32 to connect to the RS-485 adapter
+  rs485_tx: GPIO7
+  rs485_rx: GPIO6
+  rs485_en: GPIO5          # board EN (DE + /RE tied): high = transmit
+
+  # ---- logging ----
+  log_level: INFO          # level at the first boot after a flash: ERROR, WARN, INFO or DEBUG (after that the Log Level select is remembered)
+
+  # ---- climate limits (degF) ----
+  temp_min:  "60"
+  temp_max:  "104"         # the panel enforces 104
+  temp_step: "1"
 
   # Jet 1 in Home Assistant: ONE on/off switch ("false", default) or a multispeed fan with
   # Low / High switches instead ("true"). Never both. Compile-time: change, recompile, flash.
@@ -21,27 +32,27 @@ substitutions:
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
   # pipe_temp_sensor: "sensor.spa_pipe_temperature"
 
+  #############################################################################################
   # Any other setting in the substitutions block at the top of esphome-neo-core.yaml can be overridden here
   # the same way (pins, timings, thresholds, the Jet 2 key). Examples:
-  # rs485_tx: "7"
-  # rs485_rx: "6"
-  # rs485_en: "5"
-  # jet2_key: "0x08"
+  #############################################################################################
 
-# ---------------------------------------------------------------------------------------------------------
-# Where the firmware comes from. Use ONE of the two options.
-# ---------------------------------------------------------------------------------------------------------
-packages:
+  # ---------------------------------------------------------------------------------------------------------
+  # Where the firmware comes from. Use ONE of the two options.
+  # ---------------------------------------------------------------------------------------------------------
   # Option 1 (remote): ESPHome downloads the repository into <config>/.esphome/packages/ by itself.
-  waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # @main = newest; use a tag to pin a version
-  # To control how often ESPHome re-checks GitHub for changes, use the long form instead of the line above:
-  # waterway_neo:
-  #   url: https://github.com/Timbo1966/esphome-neo-spa
-  #   files: [esphome-neo-core.yaml]
-  #   ref: main
-  #   refresh: 1d
-
+      # To control how often ESPHome re-checks GitHub for changes, use the long form instead of the line above:
+      # waterway_neo:
+      #   url: https://github.com/Timbo1966/esphome-neo-spa
+      #   files: [esphome-neo-core.yaml]
+      #   ref: main
+      #   refresh: 1d
   # Option 2 (local): you cloned the repository to <config>/esphome-neo-spa/ . Comment out Option 1 and use:
+
+packages:
+  # Option 1
+  waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # @main = newest; use a tag such as v1.0 to pin a version
+  # Option 2
   # waterway_neo: !include esphome-neo-spa/esphome-neo-core.yaml
 
 # ---------------------------------------------------------------------------------------------------------
