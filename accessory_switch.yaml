@@ -1,4 +1,4 @@
-# accessory_switch.yaml - ONE on/off switch for a cycle accessory (used when show_jet1_as_multispeed_fan is "false").
+# accessory_switch.yaml - ONE on/off switch for a cycle accessory (used when show_pump1_as_multispeed_fan is "false").
 # Needs accessory.yaml (state, goto script). The switch means HIGH: it is ON only while the accessory is at High,
 # and OFF at Off or Low. (Low is shown by the separate read-only sensor, "Recirculation Active" for Jet 1.)
 # It goes unknown when the spa is not answering.

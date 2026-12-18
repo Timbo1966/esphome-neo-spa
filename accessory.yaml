@@ -4,10 +4,10 @@
 # esphome-neo-core.yaml includes this file once per accessory, with variables:
 #
 #   packages:
-#     jet1_accessory: !include
+#     pump1_accessory: !include
 #       file: accessory.yaml
 #       vars:
-#         id: jet1                # short internal name; entity ids and internal ids are built from it
+#         id: pump1                # short internal name; entity ids and internal ids are built from it
 #         name: "Jet 1"           # the name you see in Home Assistant
 #         panel_button: 0x00      # the panel key code the ESP32 sends to step the accessory
 #         status_field: 3         # which field of the $G0 status frame shows its state
@@ -36,10 +36,10 @@
 #    That means status_field 3 and bit 0x01. Press again for the next step: "field 3 changed from 01 to 02. Bits changed: 0x03".
 #    All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed).
 #
-#    Field numbers count the way the firmware does, starting at 0 with the frame type:
-#        $G0,0,<mode>,<pumps>,<light/ozone>,<heater/option>,<water temp>,<filter bits>
-#    so  field 0 = "$G0", field 1 = "0", field 2 = mode, field 3 = pumps, field 4 = light and ozone,
-#        field 5 = heater, at target, option output, field 6 = water temperature, field 7 = filter cycle bits.
+#    Field numbers count the way the firmware does: the frame type is field 0, the fields after it are Field1, Field2, ...
+#        $G0,0,<mode>,<pumps>,<acc>,<heat>,<temp>,<filter>
+#    so  field 0 = <type> "$G0", Field1 = "0" (always), Field2 = <mode>, Field3 = <pumps>, Field4 = <acc> (light and ozone),
+#        Field5 = <heat> (heater, at target, option output), Field6 = <temp> (water temperature), Field7 = <filter> (filter cycle bits).
 #    On the tested tub: field 3 bit 0x01 = Jet 1 low (recirculation), bit 0x02 = Jet 1 high, bit 0x04 = pump 2;
 #    field 4 bit 0x80 = light, 0x40 = ozone; field 5 bit 0x01 = the Option output (Jet 2 here).
 #    Your spa may differ. Always check with Learning Mode before trusting these.
@@ -75,9 +75,9 @@
 # ---------------------------------------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------------------------------------
-# WHICH CONTROLS DOES HOME ASSISTANT GET?  (compile-time option show_jet1_as_multispeed_fan)
+# WHICH CONTROLS DOES HOME ASSISTANT GET?  (compile-time option show_pump1_as_multispeed_fan)
 # ---------------------------------------------------------------------------------------------------------
-# This file is always included. It creates the state tracking and the "goto" script. The controls come from one of two more files, chosen by show_jet1_as_multispeed_fan in the
+# This file is always included. It creates the state tracking and the "goto" script. The controls come from one of two more files, chosen by show_pump1_as_multispeed_fan in the
 # settings block of esphome-neo-core.yaml:
 #   "false" (default): accessory_switch.yaml -> ONE on/off switch "<name>" = HIGH only (on at High, off at
 #                      Off or Low; Low is the read-only "Recirculation Active" sensor). Turning it on presses the key

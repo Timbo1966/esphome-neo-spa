@@ -1,4 +1,4 @@
-# accessory_fan.yaml - the multispeed fan controls (used when show_jet1_as_multispeed_fan is "true").
+# accessory_fan.yaml - the multispeed fan controls (used when show_pump1_as_multispeed_fan is "true").
 # Needs accessory.yaml (state, goto script). See the comments there for how the variables work.
 
 interval:

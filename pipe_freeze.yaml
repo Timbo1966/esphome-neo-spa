@@ -42,7 +42,7 @@ interval:
           static bool warned = false;
           static bool waited = false;      // true once a cooldown is running
           static uint32_t busy_ms = 0;     // last time Jet 1 was running, or was last pressed
-          if (id(jet1_state) > 0) { busy_ms = millis(); waited = true; }
+          if (id(pump1_state) > 0) { busy_ms = millis(); waited = true; }
           const float t = id(neo_pipe_temp).state;
           const bool have = api::global_api_server->is_connected_with_state_subscription() && !std::isnan(t);
           if (millis() < 60000UL) return;   // give Home Assistant time to connect after start-up
@@ -55,8 +55,8 @@ interval:
           const float trig = id(neo_pipe_trigger).state;
           if (!id(neo_pipe_protect).state || std::isnan(trig) || t >= trig) return;
           if (id(learn_on) || !id(bus_ok) || !id(control_on) || id(priming)) return;
-          if (id(jet1_state) != 0) return;   // running (or unknown): never press, the next press would step to High
+          if (id(pump1_state) != 0) return;   // running (or unknown): never press, the next press would step to High
           if (waited && millis() - busy_ms < ${pipe_freeze_cooldown_min} * 60000UL) return;
           ESP_LOGI("spa", "Pipe freeze protection: pipes %.1f F < %.0f F, starting Jet 1 low", t, trig);
           busy_ms = millis(); waited = true;
-          id(neo_key)->execute(${jet1_panel_button});
+          id(neo_key)->execute(${pump1_panel_button});

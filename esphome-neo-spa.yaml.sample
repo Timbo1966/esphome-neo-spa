@@ -27,14 +27,17 @@ substitutions:
 
   # Jet 1 in Home Assistant: ONE on/off switch ("false", default) or a multispeed fan with
   # Low / High switches instead ("true"). Never both. Compile-time: change, recompile, flash.
-  show_jet1_as_multispeed_fan: "false"
+  show_pump1_as_multispeed_fan: "false"
 
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
   # pipe_temp_sensor: "sensor.spa_pipe_temperature"
 
   #############################################################################################
   # Any other setting in the substitutions block at the top of esphome-neo-core.yaml can be overridden here
-  # the same way (pins, timings, thresholds, the Jet 2 key). Examples:
+  # the same way (pins, timings, thresholds, the pump 2 key and status bit). Examples:
+  # pump2_key: "0x08"             # key that toggles pump 2 (shown as "Jet 2" in HA): 0x08 = Option output, 0x01 = real second pump
+  # pump2_status_field: "5"       # $G0 field with its state: 5 = <heat> (Option output), 3 = <pumps> (real second pump)
+  # pump2_status_bitmask: "0x01"  # bit that means on: 0x01 (Option output), 0x04 (real second pump)
   #############################################################################################
 
   # ---------------------------------------------------------------------------------------------------------

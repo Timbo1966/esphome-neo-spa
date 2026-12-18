@@ -12,7 +12,7 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **100% local control:** No cloud, no API's.
 - **Non-invasive connection:** Plugs into the JP18 RS-485 WiFi header on the mainboard; no splicing of the top panel wires.
 - **Thermostat:** The ESP presents a Home Assistant climate entity for water temperature and setpoint, with the spa heat modes as presets: **Normal**, **Economy** (the panel calls it Energy Saving) and **Vacation**. It works with the stock thermostat card, including the "Climate preset modes" dropdown. It shows only what the spa reports, so a change appears once the spa confirms it. The card shows "heating" only while the spa's heater bit is set (`$G0` field 5 bit 7 low, field 7 bit 7 high), otherwise "idle". The spa has no heater off: Off is listed, but choosing it does nothing. 
-- **Jets, light, Serenity:** Switches for Light, Jet 1 (on = high speed), Jet 2 and Serenity (on = `serenity_minutes`, 30 by default; some tubs need a different `jet2_key`).
+- **Jets, light, Serenity:** Switches for Light, Jet 1 (on = high speed), Jet 2 and Serenity (on = `serenity_minutes`, 30 by default; some tubs need a different `pump2_key` and status bit).
 - **Pipe freeze protection (optional):** with a temperature sensor on the spa's pipes, the ESP32 starts recirculation (Jet 1 low) when the pipes drop below a trigger (50 F), even in Silent Time. **It depends on Home Assistant:** the pipe temperature comes from there, so if Home Assistant, WiFi or the sensor is down there is **no protection** (only a warning in the log). It does not notice a sensor stuck on its last value, cannot help if the power is out or the spa is not answering, raises no alarm, and has not yet been proven in a real freeze. Do not rely on it as your only freeze protection. See "Pipe freeze protection".
 - **Schedules and settings:** Filter Cycles 1-4, No Heat Time and Silent Time (start time and length), Heat Mode (Normal / Economy / Vacation), Temperature Units, Language, Panel Lock (Off / Panel / Temp / Menu) and Rotate Display, set from HA. Panel changes show up too, because settings are re-read every 10 minutes (setpoint, heat mode and units are announced by the spa at once; schedule changes made on the panel appear at the next re-read). See "Periodic settings check" in `docs/neo-protocol.md`; the interval is the `settings_read_s` setting.
 - **Energy Interval:** A number (Configuration, 15-240 min in steps of 15) for how often the spa wakes to check the temperature. It writes register 0x59 (minutes, as hex) and the write is read back and verified like any other (look for `Change confirmed: register 0x59 = <minutes>` in the log; the spa's own Energy Interval menu should show the same). Around 30 minutes is advised; the spa ships at 240 (4 h). The reading and the heater depend on it: see the limitations below.
@@ -23,7 +23,7 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Protocol decoder:** `neo_frame_text.h` (`neo_frame_text()`) writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Economy").
 - **Log levels:** INFO shows changes only, DEBUG shows every frame. The Log Level select in HA is kept in flash and applied at boot; the ESP32 logs `Log level at boot: <level>` (at INFO, so you see it unless the level is WARN or ERROR) and `Log level now: <level>` each time a log client connects. `log_level` in your wrapper is only the first-boot default. Entities refresh from the ESP32's register copy every second and send to HA only on a change or once a minute, so HA is not flooded.
 - **Register watch:** `captures/registers/regwatch.py` compares the spa's registers with a baseline every day and flags unknown changes (it caught the Heater Overheat signature).
-- **Jet 1 as a switch or a fan (compile option `show_jet1_as_multispeed_fan`, default `"false"`)**: false gives one Jet 1 switch that means High (on only at High; Low is the "Recirculation Active" sensor; turning it on presses the panel key until High is reached, checking the status frame after each press). true gives a Jet 1 Fan (Off / Low 50% / High 100%) plus Jet 1 Low and Jet 1 High switches, and no plain switch. Defined in `accessory.yaml` (core), `accessory_switch.yaml` and `accessory_fan.yaml`; `accessory.yaml` explains how to add an accessory for a different spa.
+- **Jet 1 as a switch or a fan (compile option `show_pump1_as_multispeed_fan`, default `"false"`)**: false gives one Jet 1 switch that means High (on only at High; Low is the "Recirculation Active" sensor; turning it on presses the panel key until High is reached, checking the status frame after each press). true gives a Jet 1 Fan (Off / Low 50% / High 100%) plus Jet 1 Low and Jet 1 High switches, and no plain switch. Defined in `accessory.yaml` (core), `accessory_switch.yaml` and `accessory_fan.yaml`; `accessory.yaml` explains how to add an accessory for a different spa.
 - **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `LEARN MODE: Noticed change in $G0 status, field 4 changed from 00 to 80. Bits changed: 0x80` (field = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). A Learn Note labels a press and shows what changed last time. It does not find the key code needed to press the button.
 
 ## Requirements
@@ -81,8 +81,8 @@ These change something on the spa. They are the ones to put on a dashboard.
 | ----------------------- | ------------------------------------------------------------ |
 | Hot Tub (climate)       | The set temperature (60-104 F), heating status and the heat mode as presets Normal / Economy / Vacation (same setting as Heat Mode). Picking a preset leaves the set temperature to the spa. The spa has no heater off, so choosing Off does nothing. The card shows "heating" while the heater bit is on and "idle" otherwise. |
 | Light (switch)          | Tub light on/off (the panel Light key toggles it). Shows unknown while the spa is not answering. |
-| Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. With `show_jet1_as_multispeed_fan: "true"` this switch is replaced by Jet 1 Fan (Off / Low 50% / High 100%) and the Jet 1 Low and Jet 1 High switches. |
-| Jet 2 (switch)          | Second pump or Option output (key set by `jet2_key`). Shows unknown while the spa is not answering. |
+| Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. With `show_pump1_as_multispeed_fan: "true"` this switch is replaced by Jet 1 Fan (Off / Low 50% / High 100%) and the Jet 1 Low and Jet 1 High switches. |
+| Jet 2 (switch)          | Second pump or Option output. The key is `pump2_key` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `3` and `0x04`. Shows unknown while the spa is not answering. |
 | Serenity (switch)       | Starts Serenity mode for `serenity_minutes` (default 30): quiet mode with recirculation, the heater and Jet 2 off; the light is not affected. It ends by itself or at the panel. |
 | Heat Mode (select)      | Normal, Economy (the spa checks the water temperature less often) or Vacation (setpoint 60 F). See Heat modes below. |
 | Rotate Display (switch) | Turns the panel display 180 degrees.                         |
@@ -125,6 +125,7 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Pipe Freeze Protection (switch)                              | Only with `pipe_temp_sensor` set. On (default): starts recirculation when the pipes drop below the trigger. See "Pipe freeze protection". |
 | Pipe Freeze Trigger (number, 33-70 F)                        | Pipe temperature that starts recirculation (default 50).     |
 | Sync Spa Clock (switch)                                      | On (default): the spa clock is set from HA time when the ESP32 starts, after the spa restarts, and at an hourly check when it is 60 s or more out. Off: the ESP32 never sets the clock. |
+| Wait until priming finishes to transmit (switch)             | Off (default): normal. On: while the spa is priming (about 4 min after power-up) the ESP32 sends only the `$G0` status polls; everything else waits, and sending resumes 10 s after priming ends. |
 | Enable Hot Tub Control (switch)                              | Master switch. Off = listen only: the ESP32 sends nothing to the spa. |
 | Learning Mode (switch) and Learn Note (text)                 | Sends no commands (status polling only) and logs each status change with the field and bits that changed. Type the Learn Note before pressing a panel button. Off after a reboot. |
 | Log Level (select)                                           | How much the ESP32 logs. Kept across reboots.                |
@@ -321,7 +322,7 @@ Or from a terminal, create hot-tub.yaml in the ESPhome config directory and past
 substitutions:
   name: neo-hot-tub
   friendly_name: Hot Tub
-  show_jet1_as_multispeed_fan: "false"   # true = Jet 1 presents as a /Off/Low/High fan instead of a switch. Not recommended.
+  show_pump1_as_multispeed_fan: "false"   # true = Jet 1 presents as a /Off/Low/High fan instead of a switch. Not recommended.
 packages:
   waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # pulls code straight from Github
 api:
@@ -345,7 +346,7 @@ captive_portal:
 2. Create your own device file in the config folder, e.g. `<config>/hot-tub.yaml`. It holds only what is specific to your install and pulls in the rest from `<config>/esphome-neo-spa/esphome-neo-core.yaml`
 
 3. Change substitutions as desired to suit your environment in both `<config>/hot-tub.yaml` and `<config>/esphome-neo-spa/esphome-neo-core.yaml`
-   pins (`rs485_tx`, `rs485_rx`, `rs485_en`), poll intervals, timeouts and thresholds, the Jet 2 key, the temperature range, etc
+   pins (`rs485_tx`, `rs485_rx`, `rs485_en`), poll intervals, timeouts and thresholds, the pump 2 key and status bit, the temperature range, etc
 
 4. Compile and flash.
 

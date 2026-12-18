@@ -30,9 +30,10 @@ substitutions:
   clock_drift_s:   "60"    # ...by at least this much
 
   # ---- timing and thresholds (every tunable lives in this block) ----
-  key_check_ms:    "6000"  # Commands Ignored: check a Jet/Light key press this long after the LAST press
-  key_gap_ms:      "700"   # minimum time between two Jet/Light key presses sent by the ESP32
+  key_check_ms:    "6000"  # Commands Ignored: check a pump/Light key press this long after the LAST press
+  key_gap_ms:      "700"   # minimum time between two pump/Light key presses sent by the ESP32
   write_verify_timeout_ms: "15000"  # a write whose read-back has not arrived after this is reported "not confirmed"
+  prime_wait_s:    "10"    # Wait until priming finishes to transmit: resume this long after priming ends
   learn_poll_s:    "2"     # Learning Mode: ask the spa for status this often
   # Learning Mode ignores these bits of each $G0 field (fields 0-7: type, 0, mode, pumps, light/ozone, heater/option,
   # water temp, filter), because they change on their own. field 4: 0x40 ozone. field 5: 0x80 heater low stage, 0x40 at
@@ -78,7 +79,7 @@ substitutions:
   pipe_temp_sensor: ""
   pipe_package: ${ 'pipe_freeze.yaml' if pipe_temp_sensor else 'pipe_freeze_off.yaml' }
   pipe_freeze_default_f: "50"      # Pipe Freeze Trigger before you set it (HA remembers your value)
-  pipe_freeze_cooldown_min: "5"    # after Jet 1 stops, wait this long before starting it again
+  pipe_freeze_cooldown_min: "5"    # after pump 1 stops, wait this long before starting it again
 
   # ---- filter change reminder ----
   filter_change_default_days: "180"   # Filter Change Frequency before you set it (HA remembers your value)
@@ -90,17 +91,22 @@ substitutions:
 
   # ---- tub options ----
   serenity_minutes: "30"   # "Serenity" switch: 5-240 min (recirculation, heater and Jet 2 off)
-  # ---- Jet 1 accessory (see accessory.yaml for what these mean and how to find them for another spa) ----
-  # Jet 1 as ONE multispeed fan (Off/Low/High + Low/High switches + state text) instead of ONE on/off switch.
-  # "false" (default): Jet 1 is a single switch (means High: on only at High; Low is the "Recirculation Active" sensor; turning it on presses the key until High is reached).
-  # "true": Jet 1 Fan, Jet 1 Low and Jet 1 High are created and the Jet 1 switch is NOT (it would be redundant).
+  # ---- Pump 1 accessory, shown as "Jet 1" in HA (see accessory.yaml for what these mean and how to find them for another spa) ----
+  # Pump 1 ("Jet 1" in HA) as ONE multispeed fan (Off/Low/High + Low/High switches + state text) instead of ONE on/off switch.
+  # "false" (default): the Jet 1 entity is a single switch (means High: on only at High; Low is the "Recirculation Active" sensor; turning it on presses the key until High is reached).
+  # "true": the Jet 1 Fan, Jet 1 Low and Jet 1 High entities are created and the Jet 1 switch is NOT (it would be redundant).
   # Compile-time only: change it, recompile and flash.
-  show_jet1_as_multispeed_fan: "false"
-  jet1_package: ${ 'accessory_fan.yaml' if show_jet1_as_multispeed_fan == 'true' else 'accessory_switch.yaml' }
-  jet1_panel_button: "0x00"      # panel key code sent to step Jet 1 (off -> low -> high -> off)
-  jet1_status_field: "3"         # which field of the $G0 status frame holds Jet 1 (field numbers: see accessory.yaml)
-  jet1_status_bitmask: "0x03"    # which bits of that field: 00 off, 01 low, 02 high
-  jet2_key: "0x08"         # key for Jet 2: 08 = Option output (tested tub), 01 = Jet 2 key
+  show_pump1_as_multispeed_fan: "false"
+  pump1_package: ${ 'accessory_fan.yaml' if show_pump1_as_multispeed_fan == 'true' else 'accessory_switch.yaml' }
+  pump1_panel_button: "0x00"      # panel key code sent to step pump 1 (off -> low -> high -> off)
+  pump1_status_field: "3"         # which field of the $G0 status frame holds pump 1 (field numbers: see accessory.yaml)
+  pump1_status_bitmask: "0x03"    # which bits of that field: 00 off, 01 low, 02 high
+  # Pump 2 (shown as "Jet 2" in HA). Tubs differ: the tested Neo 1500 has an "Option" output (key 0x08, status in
+  # <heat> = $G0 field 5, bit 0x01). Another owner reports a real second pump: key 0x01, status in <pumps> =
+  # $G0 field 3, bit 0x04 (set pump2_key "0x01", pump2_status_field "3", pump2_status_bitmask "0x04" in your wrapper).
+  pump2_key: "0x08"             # panel key code that toggles pump 2 (0x08 = Option output; 0x01 on the real second pump)
+  pump2_status_field: "5"       # $G0 field that shows pump 2 on/off (5 = <heat>, 3 = <pumps>; field numbers: see accessory.yaml)
+  pump2_status_bitmask: "0x01"  # bit(s) of that field that mean "on" (0x01 = Option output, 0x04 = second pump)
 
 esphome:
   name: ${name}
@@ -263,22 +269,22 @@ uart:
 # Accessories defined with the reusable template in accessory.yaml (fan + Low/High switches + state text).
 # To add another cycle accessory (a second 2-speed pump, a blower...) copy this block, change the vars.
 packages:
-  jet1_core: !include
+  pump1_core: !include
     file: accessory.yaml    # state tracking, goto script
     vars:
-      id: jet1
+      id: pump1
       name: "Jet 1"
-      panel_button: ${jet1_panel_button}
-      status_field: ${jet1_status_field}
-      status_bitmask: ${jet1_status_bitmask}
-  jet1_controls: !include
-    file: ${jet1_package}   # accessory_fan.yaml or accessory_switch.yaml, see show_jet1_as_multispeed_fan
+      panel_button: ${pump1_panel_button}
+      status_field: ${pump1_status_field}
+      status_bitmask: ${pump1_status_bitmask}
+  pump1_controls: !include
+    file: ${pump1_package}   # accessory_fan.yaml or accessory_switch.yaml, see show_pump1_as_multispeed_fan
     vars:
-      id: jet1
+      id: pump1
       name: "Jet 1"
-      panel_button: ${jet1_panel_button}
-      status_field: ${jet1_status_field}
-      status_bitmask: ${jet1_status_bitmask}
+      panel_button: ${pump1_panel_button}
+      status_field: ${pump1_status_field}
+      status_bitmask: ${pump1_status_bitmask}
   pipe_freeze: !include
     file: ${pipe_package}   # pipe freeze protection, only when pipe_temp_sensor is set
 
@@ -356,7 +362,7 @@ globals:
     type: float
     restore_value: no
     initial_value: '0.0'
-  - id: option_on        # 'Option' output (Jet 2 on this tub): bit 0x01 of $G0 field 5
+  - id: pump2_on        # pump 2 ("Jet 2" in HA) is on: bit pump2_status_bitmask of $G0 field pump2_status_field (default: the Option output, field 5 bit 0x01)
     type: bool
     restore_value: no
     initial_value: 'false'
@@ -409,7 +415,7 @@ globals:
     restore_value: no
     initial_value: 'false'
   # fault detectors (Dec 12): see the sensor "Commands Ignored"
-  - id: key_ms             # millis() of the last key press (jet/light) still waiting to be checked, 0 = none
+  - id: key_ms             # millis() of the last key press (pump/light) still waiting to be checked, 0 = none
     type: uint32_t
     restore_value: no
     initial_value: '0'
@@ -608,6 +614,23 @@ globals:
     type: bool
     restore_value: yes
     initial_value: 'true'
+  # ---- wait until priming finishes to transmit ----
+  - id: prime_wait_enabled   # the "Wait until priming finishes to transmit" switch (kept in flash)
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: prime_hold           # true = sending only $G0 polls (switch on and priming not over yet); updated every 100 ms
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: g0_seen              # a $G0 has arrived since the ESP32 started (priming state known)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: prime_end_ms         # millis() when priming was seen to end, 0 = not seen since start-up
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
   - id: clock_sync_pending
     type: bool
     restore_value: no
@@ -644,6 +667,11 @@ script:
             ESP_LOGW("spa", "Hot tub control is off, not sending: %s", frame.c_str());
             return;
           }
+          // Wait until priming finishes to transmit: only status polls (G0) go out until priming is over (plus prime_wait_s).
+          if (id(prime_hold) && frame.rfind("\044G0,", 0) != 0) {
+            ESP_LOGW("spa", "Priming: not sending until it ends: %s", frame.c_str());
+            return;
+          }
           // Learning Mode: listen only. Routine polls and reads are dropped silently, anything else is logged.
           if (id(learn_on)) {
             if (frame.rfind("\044G", 0) != 0 && frame.rfind("\044A4,", 0) != 0)
@@ -668,7 +696,7 @@ script:
 
   # Learning Mode receiver: logs each new or changed frame in full (INFO, tag "learn", hidden if Log Level is WARN or ERROR) and
   # what changed against the previous frame of the same type, field by field (hex before -> after, and the
-  # bits that flipped). If "Learn Note" holds text (e.g. "panel Jet 1"), it also prints what changed the
+  # bits that flipped). If "Learn Note" holds text (e.g. "panel pump 1"), it also prints what changed the
   # last time something was seen under that same note. While Learning Mode is on only the status request is sent.
   - id: neo_learn_rx
     mode: queued
@@ -743,7 +771,7 @@ script:
           }
           last_by_type[key] = t;
 
-  # Panel/app key press: $A0,0,<key>. 07 light, 00 jet 1 (off/low/high), 08 option (jet 2)
+  # Panel/app key press: $A0,0,<key>. 07 light, 00 pump 1 (off/low/high), pump2_key (08 = Option output on the tested tub) pump 2
   - id: neo_key
     mode: queued
     parameters:
@@ -753,7 +781,7 @@ script:
           // Remember the state just before THIS press and restart the 6 s timer: the check runs once,
           // 6 s after the last press, and only that last press gets a verdict (earlier ones are superseded).
           id(key_snap) = (id(pump_recirc) ? 1 : 0) | (id(pump1) ? 2 : 0) | (id(pump2) ? 4 : 0) |
-                         (id(option_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
+                         (id(pump2_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
           id(key_ms) = millis() ? millis() : 1;
           char f[32];
           snprintf(f, sizeof(f), "\044A0,0,%02X,!,AA,55", key);
@@ -892,6 +920,19 @@ interval:
           const char *name = id(heat_mode) == 1 ? "Economy" : id(heat_mode) == 2 ? "Vacation" : "Normal";
           if (!(c->get_custom_preset() == name)) { c->set_custom_preset(name); changed = true; }
           if (changed) c->publish_state();
+  # Wait until priming finishes to transmit: decides whether only $G0 polls may go out.
+  # Hold while the switch is on and (no $G0 seen yet, or priming, or priming ended less than prime_wait_s ago).
+  - interval: 100ms
+    then:
+      - lambda: |-
+          bool hold = id(prime_wait_enabled) && id(control_on) && !id(learn_on) &&
+                      (!id(g0_seen) || id(priming) ||
+                       (id(prime_end_ms) != 0 && millis() - id(prime_end_ms) < ${prime_wait_s} * 1000UL));
+          if (hold != id(prime_hold)) {
+            id(prime_hold) = hold;
+            ESP_LOGI("spa", hold ? "Priming: sending only status polls until priming ends"
+                                 : "Priming over: sending resumed");
+          }
   # Without the WiFi module the controller only sends status when asked.
   # Ask every 5 s if no status frame arrived in that time; setpoint once a minute.
   - interval: 1s
@@ -911,7 +952,7 @@ interval:
       - lambda: |-
           if (id(key_ms) == 0 || millis() - id(key_ms) < ${key_check_ms}UL) return;
           int snap = (id(pump_recirc) ? 1 : 0) | (id(pump1) ? 2 : 0) | (id(pump2) ? 4 : 0) |
-                     (id(option_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
+                     (id(pump2_on) ? 8 : 0) | (id(lights_on) ? 16 : 0);
           if (id(bus_ok)) {
             if (snap == id(key_snap)) { id(key_fails)++; ESP_LOGW("spa", "Key press changed nothing (#%d in a row)", id(key_fails)); }
             else id(key_fails) = 0;
@@ -1002,6 +1043,7 @@ interval:
             id(a4_next_ms) = now + 1000;
             return;
           }
+          if (id(prime_hold)) return;   // reads wait in the queue until priming is over
           if (id(read_queue).empty() || !id(tx_queue).empty() ||
               (int32_t)(now - id(a4_next_ms)) < 0) return;
           std::string f = id(read_queue).front();
@@ -1106,6 +1148,8 @@ interval:
                 else if (msg == 1) {
                   long v = strtol(tok, NULL, 16);
                   if (field >= 0 && field < 16) id(g0_raw)[field] = (int) v;
+                  // pump 2 (Jet 2): which field and bit shows it depends on the tub (pump2_status_field / pump2_status_bitmask)
+                  if (field == ${pump2_status_field}) id(pump2_on) = (v & ${pump2_status_bitmask}) != 0;
                   switch (field) {
                     case 2:
                       id(f2_raw)   = (int)v;
@@ -1113,7 +1157,12 @@ interval:
                       // Test the bits, not the whole byte: mode 03 (priming + an unknown bit 1) was
                       // seen on 2026-12-12 and an equality test hid it.
                       id(serenity) = ((v & 0x50) == 0x50);
-                      id(priming)  = (v & 0x01) != 0;
+                      {
+                        bool was_prime = id(priming);
+                        id(priming)  = (v & 0x01) != 0;
+                        if (was_prime && !id(priming)) id(prime_end_ms) = millis();
+                        id(g0_seen) = true;
+                      }
                       {
                         // bit 1 (0x02) = Heater Overheat (probable): mode 03 while the panel showed
                         // "Heater Overheat" on 2026-12-12; cleared by a power cycle. See the
@@ -1155,7 +1204,6 @@ interval:
                       id(heating)     = (v & 0x80) != 0;
                       id(heater_stage) = id(heating) ? 1 : 0;   // bit 7: low (start-up) stage
                       id(at_setpoint) = (v & 0x40) != 0;
-                      id(option_on)   = (v & 0x01) != 0;
                       break;
                     case 6:
                       id(current_temp) = id(celsius_mode)
@@ -1419,7 +1467,7 @@ interval:
               // Log the frame. INFO: one line naming it. DEBUG: one line with the raw frame,
               // the decoded text and, for status, what changed.
               std::string what = neo_frame_text(buf, false, NeoState{id(lights_on), id(pump_recirc),
-                                              id(pump1), id(option_on), id(celsius_mode)});
+                                              id(pump1), id(pump2_on), id(celsius_mode), ${pump2_key}});
               // Status changes, worked out on every status frame so switching level is seamless.
               std::string changes;
               if (msg == 1 && !request) {
@@ -1451,7 +1499,7 @@ interval:
                   snprintf(t, sizeof(t), "Jet 1 %s", id(pump1) ? "high" : id(pump_recirc) ? "low (recirculate)" : "off");
                   add(t);
                 }
-                onoff("Jet 2", id(option_on), p_j2);
+                onoff("Jet 2", id(pump2_on), p_j2);
                 onoff("light", id(lights_on), p_light);
                 onoff("ozone", id(ozone_on), p_oz);
                 onoff("Serenity", id(serenity), p_ser);
@@ -1464,7 +1512,7 @@ interval:
                 onoff("Energy Interval run", id(mand_recirc), p_mr);
                 have = true;
                 p_temp = id(current_temp); p_stage = id(heater_stage); p_at = id(at_setpoint);
-                p_rec = id(pump_recirc); p_j1 = id(pump1); p_j2 = id(option_on);
+                p_rec = id(pump_recirc); p_j1 = id(pump1); p_j2 = id(pump2_on);
                 p_light = id(lights_on); p_oz = id(ozone_on); p_ser = id(serenity);
                 p_prim = id(priming); p_fc = id(filter_cycle); p_mr = id(mand_recirc);
               }
@@ -1491,7 +1539,7 @@ interval:
                     id(heater_stage) == 2 ? "high" : id(heater_stage) == 1 ? "low" : "off",
                     id(at_setpoint) ? "yes" : "no",
                     id(pump1) ? "high" : id(pump_recirc) ? "low" : "off",
-                    id(option_on)   ? "on" : "off",
+                    id(pump2_on)   ? "on" : "off",
                     id(lights_on)   ? "on" : "off",
                     id(ozone_on)    ? "on" : "off",
                     id(filter_cycle) == 0 ? "none" : std::to_string(id(filter_cycle)).c_str(),
@@ -1561,7 +1609,7 @@ interval:
             if (f.rfind("\044A4,0,", 0) == 0)   // the reply timeout runs from the actual send
               id(a4_req_ms) = millis();
             std::string desc = neo_frame_text(f, true, NeoState{id(lights_on), id(pump_recirc),
-                                            id(pump1), id(option_on), id(celsius_mode)});
+                                            id(pump1), id(pump2_on), id(celsius_mode), ${pump2_key}});
             std::string out = f + "\r";
             id(spa_bus).write_array((const uint8_t *) out.c_str(), out.length());
             id(spa_bus).flush();
@@ -1684,7 +1732,7 @@ interval:
                                       (millis() - id(spa_boot_seen_ms)) / 1000;
             id(spa_boot_seen_ms) = 0;
           }
-          if (id(clock_sync_pending) && !id(learn_on) &&
+          if (id(clock_sync_pending) && !id(learn_on) && !id(prime_hold) &&
               millis() > id(clock_sync_due_ms) &&
               id(ha_time).now().is_valid()) {
             id(clock_sync_pending) = false;
@@ -1775,15 +1823,15 @@ switch:
   # Jet 1 on = high speed. The key steps Off -> Low -> High -> Off; the spa runs
   # Low (shown as "Recirculation Pump") by itself, e.g. while heating.
   - platform: template
-    # What it does: Second pump / Option output (key set by jet2_key). The app's Jet 2 control does nothing on this tub.
+    # What it does: Second pump / Option output (key set by pump2_key, state read from pump2_status_field and pump2_status_bitmask). On the tested tub the app's Jet 2 control does nothing.
     name: "Jet 2"
     restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
-    id: neo_jet2_switch
-    lambda: if (!id(bus_ok)) return {}; return id(option_on);
+    id: neo_pump2_switch
+    lambda: if (!id(bus_ok)) return {}; return id(pump2_on);
     turn_on_action:
-      - lambda: if (!id(option_on)) id(neo_key)->execute(${jet2_key});
+      - lambda: if (!id(pump2_on)) id(neo_key)->execute(${pump2_key});
     turn_off_action:
-      - lambda: if (id(option_on)) id(neo_key)->execute(${jet2_key});
+      - lambda: if (id(pump2_on)) id(neo_key)->execute(${pump2_key});
 
   # Serenity: $T7,1,<minutes hex>,02 (recirculation, heater and Jet 2 off). On starts it for
   # serenity_minutes. Off sets 1 minute, which ends it within seconds (0 minutes and a
@@ -1833,7 +1881,7 @@ switch:
             if (id(pump_recirc)) add("recirculation on (Jet 1 low)");
             if (id(pump1)) add("Jet 1 high");
             if (id(pump2)) add("pump 2 on");
-            if (id(option_on)) add("Jet 2 (Option) on");
+            if (id(pump2_on)) add("Jet 2 (Option) on");
             if (id(mand_recirc)) add("Energy Interval run");
             if (id(filter_cycle) > 0) add("filter cycle " + to_string((int) id(filter_cycle)) + " running");
             if (id(setpoint) >= id(current_temp)) {
@@ -1894,6 +1942,19 @@ switch:
       - lambda: |-
           id(clock_sync_enabled) = false;
           id(clock_sync_pending) = false;
+
+  - platform: template
+    # What it does: On = while the spa is priming (about 4 min after power-up), the ESP32 sends only the $G0 status polls. Everything else
+    # (other polls, settings reads, the clock set, commands from HA) waits, and sending resumes prime_wait_s (10 s) after priming ends. Off = no waiting.
+    name: "Wait until priming finishes to transmit"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    lambda: return id(prime_wait_enabled);
+    turn_on_action:
+      - lambda: id(prime_wait_enabled) = true;
+    turn_off_action:
+      - lambda: id(prime_wait_enabled) = false;
 
 select:
   # Log level at run time, up to the compiled level (DEBUG). Remembered across reboots (kept in flash);

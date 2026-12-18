@@ -37,8 +37,10 @@ Examples use Wednesday 2 December 2026, 9:15 PM.
 ### 1.2 Frame format
 
 ```
-$<TYPE>,<field>,<field>,...,!,AA,55<CR>
+$<type>,Field1,Field2,...,!,AA,55<CR>
 ```
+
+**Field numbering (all frame types).** `<type>` (`$G0`, `$A7`, `$S6` ...) is field 0. The fields after it are numbered from 1: Field1, Field2, ... up to the `!` of the trailer. Docs name a field (`<mode>`, `<pumps>`, `<count>`) and give its number once, in the layout table of that frame type. Numbers are used by the firmware where it takes one: the `*_status_field` substitutions, Learning Mode's "field N changed" log lines and the `g0_raw[]` array all use these numbers (Learning Mode's field 3 is `<pumps>`).
 
 - ASCII text. Commas are real bytes (0x2C). `$` starts a frame, `\r` (0x0D) ends it. No `\n`, no preamble.
 - `!,AA,55` is a fixed trailer on every frame. **No checksum** (no sum, XOR or CRC fits).
@@ -60,10 +62,10 @@ $  A  0  ,  0  ,  0  7  ,  !  ,  A  A  ,  5  5  CR
 |---|---|---|
 | Jet 1 | Pump 1 / Jet 1 | Two speeds. Low = "recirculate" on the panel; high = jets. |
 | Recirculation Active | recirc icon | Jet 1 on low. The spa runs it by itself (after priming, while heating, during filter cycles, and during the short Energy Interval run below). We never set it. |
-| Jet 2 | "Option" in the app | Runs the second jet pump on this tub. The app's "Jet 2" control does nothing here. |
+| Jet 2 (pump 2) | "Option" in the app | Runs the second pump on this tub, through the Option output. The app's "Jet 2" control does nothing here. On a tub with a real second pump (reported by another owner, 2026-12-18) the key is `01` and the status is `<pumps>` bit 2. |
 | Economy | Energy Saving, "E" icon | Heat mode 01. |
 
-Tub configurations vary between models, so the Jet 2 control code is a firmware setting, not hard-coded.
+Terminology: the code and docs say "pump"; "Jet 1" and "Jet 2" are the names on the Home Assistant entities only. Tub configurations vary between models, so pump 2 is set by three substitutions (in the wrapper): `pump2_key` (`0x08` here, `0x01` on the reported tub), `pump2_status_field` (`5` = `<heat>` here, `3` = `<pumps>` on the reported tub) and `pump2_status_bitmask` (`0x01` here, `0x04` on the reported tub).
 
 **Energy Interval** (older notes call it "mandatory recirculation"). On a timer the spa runs Jet 1 on low for about 60 s, with no ozone, no Jet 2 and no light, to get a fresh water temperature. The `$G0` `<filter>` field shows `08` during it (2.4); the firmware reports it as "Energy Interval Run".
 
@@ -201,30 +203,34 @@ $G0,0,<mode>,<pumps>,<acc>,<heat>,<temp>,<filter>,!,AA,55
 ```
 Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heating, 98 °F, no filter cycle.
 
-| Name | Format | Description |
-|---|---|---|
-| `<mode>` | bitmap | Priming and Serenity, below |
-| `<pumps>` | bitmap | Jet 1 low/high, below |
-| `<acc>` | bitmap | Light and ozone, below |
-| `<heat>` | bitmap | Heater, at-temperature and Jet 2, below |
-| `<temp>` | hex | Water temperature. °F directly; in °C mode °C × 2 (`4B` = 37.5 °C), see Set Temp |
-| `<filter>` | bitmap | Which filter cycle is running, below |
+Fields are numbered from the type token: `$G0` is `<type>` (field 0), the constant `0` is Field1, and the named fields follow. The firmware, Learning Mode and the `*_status_field` substitutions use these numbers.
 
-The diagrams below follow the usual datasheet layout. Bit 7 is on the left. Access R means the controller sets the bit and we only read it. Reset is the value in the first `$G0` after power-up (`$G0,0,01,00,40,10,64,00`).
+| Field | Name | Format | Description |
+|---|---|---|---|
+| 0 | `<type>` | text | `$G0` |
+| 1 | Field1 | constant | Always `0` |
+| 2 | `<mode>` | bitmap | Priming and Serenity, below |
+| 3 | `<pumps>` | bitmap | Jet 1 low/high, below |
+| 4 | `<acc>` | bitmap | Light and ozone, below |
+| 5 | `<heat>` | bitmap | Heater, at-temperature and Jet 2, below |
+| 6 | `<temp>` | hex | Water temperature. °F directly; in °C mode °C × 2 (`4B` = 37.5 °C), see Set Temp |
+| 7 | `<filter>` | bitmap | Which filter cycle is running, below |
+
+The diagrams below follow the usual datasheet layout. Bit 7 is on the left. Mask is the value of that bit (or bit range) in the byte, e.g. bit 0 = 0x01, bit 2 = 0x04, bit 7 = 0x80. Access R means the controller sets the bit and we only read it. Reset is the value in the first `$G0` after power-up (`$G0,0,01,00,40,10,64,00`).
 
 ##### `<mode>`
 
 ![G0 mode bit diagram](img/g0-mode.svg)
 
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7 | Unknown | R | 0 | Never seen set. |
-| 6 | SRN | R | 0 | Serenity mode. Always set together with bit 4. |
-| 5 | Unknown | R | 0 | Never seen set. |
-| 4 | SRN | R | 0 | Serenity mode. Always set together with bit 6. Why it takes two bits is unknown. |
-| 3-2 | Unknown | R | 0 | Never seen set. |
-| 1 | OVHT | R | 0 | **Heater Overheat (probable).** Seen set once, as mode `03` (with PRIME) on 2026-12-12 from the 14:13 power-up until the next power cycle: the panel showed "Heater Overheat, press RETURN to exit" (RETURN did nothing), the circulation pump never started, the heater ran at full power for 8 s and tripped off, and keys from HA changed nothing. Cleared by a power cycle (2026-12-13 09:34; the next priming ended normally). Probable, not confirmed: it is the only `$G0` bit that differed in that state. The firmware's "Heater Overheat (Probable)" binary sensor is `v & 0x02`. |
-| 0 | PRIME | R | 1 | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
+| Mask | Bit | Name | Access | Reset | Description |
+|---|---|---|---|---|---|
+| 0x80 | 7 | Unknown | R | 0 | Never seen set. |
+| 0x40 | 6 | SRN | R | 0 | Serenity mode. Always set together with bit 4. |
+| 0x20 | 5 | Unknown | R | 0 | Never seen set. |
+| 0x10 | 4 | SRN | R | 0 | Serenity mode. Always set together with bit 6. Why it takes two bits is unknown. |
+| 0x0C | 3-2 | Unknown | R | 0 | Never seen set. |
+| 0x02 | 1 | OVHT | R | 0 | **Heater Overheat (probable).** Seen set once, as mode `03` (with PRIME) on 2026-12-12 from the 14:13 power-up until the next power cycle: the panel showed "Heater Overheat, press RETURN to exit" (RETURN did nothing), the circulation pump never started, the heater ran at full power for 8 s and tripped off, and keys from HA changed nothing. Cleared by a power cycle (2026-12-13 09:34; the next priming ended normally). Probable, not confirmed: it is the only `$G0` bit that differed in that state. The firmware's "Heater Overheat (Probable)" binary sensor is `v & 0x02`. |
+| 0x01 | 0 | PRIME | R | 1 | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
 
 Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, Heater Overheat (probable) (seen 2026-12-12 16:30:32 and 16:30:38, in a spa that was not heating, ignoring keys, and showing "Heater Overheat" on the panel). The firmware tests the bits (`v & 0x01` for priming, `(v & 0x50) == 0x50` for Serenity, `v & 0x02` for Heater Overheat), not the whole byte, so extra bits do not hide them. See [incident-2026-12-12-register-alert.md](incident-2026-12-12-register-alert.md).
 
@@ -232,12 +238,12 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 
 ![G0 pumps bit diagram](img/g0-pumps.svg)
 
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7-3 | Unknown | R | 0 | Never seen set. |
-| 2 | Unknown | R | 0 | Never seen set. Might be a second pump on other models (a guess, untested). Jet 2 on this tub shows in `<heat>` bit 0. |
-| 1 | J1H | R | 0 | Jet 1 running at high speed (jets). |
-| 0 | J1L | R | 0 | Jet 1 running at low speed (Recirculation Active). The spa starts it by itself. |
+| Mask | Bit | Name | Access | Reset | Description |
+|---|---|---|---|---|---|
+| 0xF8 | 7-3 | Unknown | R | 0 | Never seen set. |
+| 0x04 | 2 | P2 | R | 0 | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "3"` and `pump2_status_bitmask: "0x04"` to use it. |
+| 0x02 | 1 | J1H | R | 0 | Jet 1 running at high speed (jets). |
+| 0x01 | 0 | J1L | R | 0 | Jet 1 running at low speed (Recirculation Active). The spa starts it by itself. |
 
 Values seen: `00` = Jet 1 off, `01` = Jet 1 low, `02` = Jet 1 high.
 
@@ -245,24 +251,24 @@ Values seen: `00` = Jet 1 off, `01` = Jet 1 low, `02` = Jet 1 high.
 
 ![G0 acc bit diagram](img/g0-acc.svg)
 
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7 | LIGHT | R | 0 | Light on. |
-| 6 | OZONE | R | 1 | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor). |
-| 5-0 | Unknown | R | 0 | Never seen set. |
+| Mask | Bit | Name | Access | Reset | Description |
+|---|---|---|---|---|---|
+| 0x80 | 7 | LIGHT | R | 0 | Light on. |
+| 0x40 | 6 | OZONE | R | 1 | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor). |
+| 0x3F | 5-0 | Unknown | R | 0 | Never seen set. |
 
 ##### `<heat>`
 
 ![G0 heat bit diagram](img/g0-heat.svg)
 
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7 | HEAT | R | 0 | **Heater on, start-up stage (110 V).** Panel: heater icon with one bar. Every heating run in the logs (Nov 30 to Dec 4) begins with this bit; see `<filter>` bit 7. Confirmed 2026-12-04: one bar on the panel at 13:58:34, 110 V measured across the heater. |
-| 6 | AT_TEMP | R | 0 | Water at or above the setpoint. |
-| 5 | Unknown | R | 0 | Never seen set. |
-| 4 | Unknown | R | 1 | Always set so far. |
-| 3-1 | Unknown | R | 0 | Never seen set. |
-| 0 | JET2 | R | 0 | Option output on, which runs Jet 2 on this tub. |
+| Mask | Bit | Name | Access | Reset | Description |
+|---|---|---|---|---|---|
+| 0x80 | 7 | HEAT | R | 0 | **Heater on, start-up stage (110 V).** Panel: heater icon with one bar. Every heating run in the logs (Nov 30 to Dec 4) begins with this bit; see `<filter>` bit 7. Confirmed 2026-12-04: one bar on the panel at 13:58:34, 110 V measured across the heater. |
+| 0x40 | 6 | AT_TEMP | R | 0 | Water at or above the setpoint. |
+| 0x20 | 5 | Unknown | R | 0 | Never seen set. |
+| 0x10 | 4 | Unknown | R | 1 | Always set so far. |
+| 0x0E | 3-1 | Unknown | R | 0 | Never seen set. |
+| 0x01 | 0 | P2 | R | 0 | Option output on, which runs pump 2 (shown as Jet 2 in HA) on this tub. |
 
 Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Jet 2 on.
 
@@ -270,18 +276,18 @@ Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temper
 
 ![G0 filter bit diagram](img/g0-filter.svg)
 
-Field 7 of `$G0` (the type `$G0` is field 0; Learning Mode numbers fields the same way). Bits 0-5 say what is running; bits 6 and 7 belong to the heater.
+Field7 of `$G0`. Bits 0-5 say what is running; bits 6 and 7 belong to the heater.
 
-| Bit | Mask | Name | Status | Description |
+| Mask | Bit | Name | Status | Description |
 |---|---|---|---|---|
-| 7 | `80` | HEAT2 | Confirmed | Heater on at full power (220 V, three bars on the panel). |
-| 6 | `40` | Unknown | Seen | On for up to about 40 s while the heater steps up from start-up to full power. Meaning unknown. |
-| 5 | `20` | FC4 | Confirmed | Filter cycle 4 running. |
-| 4 | `10` | FC3 | Confirmed | Filter cycle 3 running. |
-| 3 | `08` | EI | Seen | **Energy Interval** run: the spa's short temperature check with Jet 1 low (1.3). |
-| 2 | `04` | Unknown | Unknown | Never seen set. |
-| 1 | `02` | FC2 | Confirmed | Filter cycle 2 running. |
-| 0 | `01` | FC1 | Confirmed | Filter cycle 1 running. |
+| 0x80 | 7 | HEAT2 | Confirmed | Heater on at full power (220 V, three bars on the panel). |
+| 0x40 | 6 | Unknown | Seen | On for up to about 40 s while the heater steps up from start-up to full power. Meaning unknown. |
+| 0x20 | 5 | FC4 | Confirmed | Filter cycle 4 running. |
+| 0x10 | 4 | FC3 | Confirmed | Filter cycle 3 running. |
+| 0x08 | 3 | EI | Seen | **Energy Interval** run: the spa's short temperature check with Jet 1 low (1.3). |
+| 0x04 | 2 | Unknown | Unknown | Never seen set. |
+| 0x02 | 1 | FC2 | Confirmed | Filter cycle 2 running. |
+| 0x01 | 0 | FC1 | Confirmed | Filter cycle 1 running. |
 
 Examples: `00` = nothing running, `08` = Energy Interval run, `01` = filter cycle 1, `A0` = filter cycle 4 with the heater at full power.
 
@@ -300,15 +306,17 @@ $G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>,!,AA,55     (decimal)
 ```
 Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 
-| Name | Format | Description |
-|---|---|---|
-| `<yy>` | decimal | Year, 2 digits (`26` = 2026). |
-| `<mm>` | decimal | Month, 01-12. |
-| `<dd>` | decimal | Day, 01-31. |
-| `<dow>` | decimal | Day of week: Monday = 00 ... Sunday = 06. **`09` = clock not set since power-up** (once thought to be a constant; it isn't). |
-| `<hh>` | decimal | Hour, 00-23. |
-| `<mm>` | decimal | Minute. |
-| `<ss>` | decimal | Second. |
+| Field | Name | Format | Description |
+|---|---|---|---|
+| 0 | `<type>` | text | `$G2` |
+| 1 | Field1 | constant | Always `0` |
+| 2 | `<yy>` | decimal | Year, 2 digits (`26` = 2026). |
+| 3 | `<mm>` | decimal | Month, 01-12. |
+| 4 | `<dd>` | decimal | Day, 01-31. |
+| 5 | `<dow>` | decimal | Day of week: Monday = 00 ... Sunday = 06. **`09` = clock not set since power-up** (once thought to be a constant; it isn't). |
+| 6 | `<hh>` | decimal | Hour, 00-23. |
+| 7 | `<mm>` | decimal | Minute. |
+| 8 | `<ss>` | decimal | Second. |
 
 #### `$G1` identity
 
@@ -325,6 +333,7 @@ Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 ```
 $A7,0,<count>,<start reg>,<data>,!,AA,55     (hex)
 ```
+Fields: 0 `<type>` (`$A7`), 1 Field1 (always `0`), 2 `<count>`, 3 `<start reg>`, 4 `<data>` (`<count>` register bytes, the first one is register `<start reg>`).
 
 | Example | Means |
 |---|---|
@@ -388,12 +397,14 @@ Settings with no `$G` read (12/24 hr mode, no-heat time, silent time, timeouts, 
 
 #### Spa Controls: `$A0,0,<control>`
 
+**Fields:** field 0 is `<type>` = `$A0`; Field1 = `0`; Field2 = `<control>` (key code, hex).
+
 **Expected reply:** a `$G0` status frame (2.4) with the changed bit, 117-222 ms later. No `$A7`, since controls aren't settings.
 
 | Control | Does on this tub | Change in the `$G0` reply | Confidence |
 |---|---|---|---|
 | `00` | Jet 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed (ESP32), 123-176 ms |
-| `01` | Sent by the app's "Jet 2" button; nothing happened on this tub | none | Seen (app capture, 2026-12) |
+| `01` | Sent by the app's "Jet 2" button; nothing happened on this tub. On a tub with a real second pump it toggles pump 2 (set `pump2_key: "0x01"`) | none here; `<pumps>` bit 2 there | Seen (app capture, 2026-12); other tub reported by another owner, 2026-12-18, not tested by us |
 | `07` | Light toggle | `<acc>` bit 0x80 | Confirmed (ESP32), 117-222 ms |
 | `08` | Option: Jet 2 toggle | `<heat>` bit 0x01 | Confirmed (app) |
 | `02`-`06` | seen on the panel bus, unidentified | | Unknown |
@@ -405,6 +416,8 @@ Examples:
 All controls are toggles. The firmware reads the current state first and only sends when a change is needed.
 
 #### Set Temp: `$S3,0,<nn>`
+
+**Fields:** field 0 is `<type>` = `$S3`; Field1 = `0`; Field2 = `<nn>` (setpoint, hex).
 
 One byte, hex, in the current units.
 
@@ -422,6 +435,8 @@ Read back with `$G7,0` -> `$G7,0,<nn>`. The panel limits Up/Down to 104 °F; whe
 
 #### Set Date/Time: `$S6,1,D,<yy>,<mm>,<dd>,W,<dow>,T,<hh>,<mm>,<ss>`
 
+**Fields:** field 0 is `<type>` = `$S6`; Field1 = `1`; Field2 = `D` (literal); Field3 = `<yy>`; Field4 = `<mm>`; Field5 = `<dd>`; Field6 = `W` (literal); Field7 = `<dow>`; Field8 = `T` (literal); Field9 = `<hh>`; Field10 = `<mm>`; Field11 = `<ss>`.
+
 Decimal. dow Monday = 0. Sets date and time together.
 
 **Expected reply:** `$G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>` with the new date and time, 170-300 ms later. No `$A7` (the clock isn't a register).
@@ -437,6 +452,8 @@ Confirmed (ESP32), including during priming. With the **Sync Spa Clock** switch 
 
 #### Set Heat Mode: `$S4,0,<nn>`
 
+**Fields:** field 0 is `<type>` = `$S4`; Field1 = `0`; Field2 = `<nn>`.
+
 `<nn>`: `00` = Normal, `01` = Economy, `02` = Vacation.
 
 **Expected reply:** `$A7,0,01,5D,<nn>` (register 0x5D = heat mode, echoing the new mode).
@@ -451,6 +468,8 @@ Read back with `$G8,0` -> `$G8,0,<nn>`.
 
 #### Set Units: `$S1,0,<nn>`
 
+**Fields:** field 0 is `<type>` = `$S1`; Field1 = `0`; Field2 = `<nn>`.
+
 `<nn>`: `00` = °F, `01` = °C.
 
 **Expected reply:** `$A7,0,01,73,<nn>` (register 0x73 = units). The controller converts the setpoint but does not announce it, so read it with `$G7,0` (the ESP32 does this automatically). Readback `$G5,0` -> `$G5,0,<nn>`.
@@ -459,6 +478,8 @@ Example (app, 2026-12-03, confirmed): `$S1,0,01,!,AA,55` -> `$A7,0,01,73,01` in 
 
 #### Set 12/24hr Clock Mode: `$S8,1,<nn>`
 
+**Fields:** field 0 is `<type>` = `$S8`; Field1 = `1`; Field2 = `<nn>`.
+
 `<nn>`: `00` = 12 h, `01` = 24 h.
 
 **Expected reply:** `$A7,0,01,5C,<nn>` (register 0x5C = clock mode).
@@ -466,6 +487,8 @@ Example (app, 2026-12-03, confirmed): `$S1,0,01,!,AA,55` -> `$A7,0,01,73,01` in 
 Example: `$S8,1,01,!,AA,55` -> `$A7,0,01,5C,01` (24 h). Confirmed (app).
 
 #### Set Filter Cycle: `$S5,1,F<n>,T,<hh>,<mm>,D,<dh>,<dm>`
+
+**Fields:** field 0 is `<type>` = `$S5`; Field1 = `1`; Field2 = `F<n>` (the letter F and the cycle number); Field3 = `T` (literal); Field4 = `<hh>`; Field5 = `<mm>`; Field6 = `D` (literal); Field7 = `<dh>`; Field8 = `<dm>`.
 
 `<n>` = cycle 1-4. Start time, then duration, BCD-style.
 
@@ -482,6 +505,8 @@ Confirmed (app); times confirmed (ESP32) on 2026-12-02. One attempt got no reply
 
 #### Set Filter Days: `$T9,1,<n-1>,<days>`
 
+**Fields:** field 0 is `<type>` = `$T9`; Field1 = `1`; Field2 = `<n-1>`; Field3 = `<days>`.
+
 The app sends it right after Set Filter Cycle. `<n-1>` = cycle 0-3, `<days>` = day mask (2.7).
 
 **Expected reply:** `$A7,0,01,<mask reg>,<days>` (cycle 1 = 0x5F, 2 = 0x64, 3 = 0x69, 4 = 0x6E).
@@ -495,6 +520,8 @@ Confirmed (app, 2026-12-03): `$T9,1,00,01` -> `$A7,0,01,5F,01` (Sunday), `$T9,1,
 **Caution:** our `$T9` stored wrong masks on 2026-12-02 (the `$A7` echoed B2 and CB). We sent each `$T9` only 0.1-0.2 s after the `$S5`'s `$A7`, so it may be the same timing problem; untested with a longer gap. Until then, use Misc Settings instead: `$A9,1,01,<mask reg>,<days>`. Example, filter cycle 1 every day: `$A9,1,01,5F,7F,!,AA,55` -> `$A7,0,01,5F,7F`. Confirmed (ESP32).
 
 #### Misc Settings: `$A9,1,<count>,<start reg>,<data>`
+
+**Fields:** field 0 is `<type>` = `$A9`; Field1 = `1`; Field2 = `<count>`; Field3 = `<start reg>`; Field4 = `<data>` (`<count>` register bytes).
 
 The general settings write. Hex for plain values, BCD for schedule bytes.
 
@@ -517,6 +544,8 @@ Schedule layout (5 bytes): `<days> <start hh> <start mm> <dur hh> <dur mm>`. `7F
 
 #### Set Timeouts: `$T3`, `$T6`, `$T7`
 
+**Fields:** field 0 is `<type>` = `$T3`: Field1 = `1`; Field2 = `<high>`; Field3 = `<low>`; Field4 = `<0x48>`; Field5 = `<light>`. `$T6`: Field1 = `1`; Field2 = `<a>`; Field3 = `<b>`. `$T7`: Field1 = `1`; Field2 = `<a>`; Field3 = `<b>`.
+
 **Expected reply:** an `$A7` announcement of the registers each one sets, as below.
 
 **`$T3` confirmed (ESP32, 2026-12-03):** `$T3,1,0F,23,1E,2A,!,AA,55` -> `$A7,0,04,46,0F231E2A` in 0.3 s; the panel then showed pump high 15, pump low 35, light 42 min. Fields: `<high>`, `<low>`, `<0x48>`, `<light>`, minutes in hex. **Timeouts changed on the panel were not saved** (the menu reverted; nothing reached the registers), so set them with `$T3`. `$T6`, `$T7` not sent by us yet.
@@ -531,6 +560,8 @@ The old notes map 0x46 = pump-high timeout, 0x47 = pump-low timeout, 0x49 = ligh
 
 #### WiFi App Option Timer (use unknown): `$A9,1,05,78,<days><hh><mm><dh><dm>`
 
+**Fields:** field 0 is `<type>` = `$A9` as in Misc Settings: Field1 = `1`; Field2 = `05`; Field3 = `78`; Field4 = the five bytes `<days><hh><mm><dh><dm>`.
+
 The app's "Option timer" screen writes registers 0x78-0x7C with the usual schedule layout (day mask, start, duration, BCD). **We don't use it.**
 
 **Expected reply:** `$A7,0,05,78,<data>` (the app's write was echoed after 2.9 s; ours after 0.3 s).
@@ -540,6 +571,8 @@ The app's "Option timer" screen writes registers 0x78-0x7C with the usual schedu
 - Restored to the original `$A9,1,05,78,0000000013` (days `00` = off). Confirmed (ESP32).
 
 #### Start Serenity: `$T7,1,<minutes>,02`
+
+**Fields:** field 0 is `<type>` = `$T7`; Field1 = `1`; Field2 = `<minutes>` (hex); Field3 = `02` (always).
 
 Starts Serenity mode for `<minutes>` (hex, 5-240; the app offers no "off"), or changes the length while it runs. Serenity turns off recirculation (Jet 1 low), the heater and Jet 2 (Option); the light is not affected.
 
@@ -553,6 +586,8 @@ Example, 20 minutes: `$T7,1,14,02,!,AA,55` -> `$A7,0,01,53,14`, then `$G0,0,50,0
 - The app shows stale values after a change; the controller took every one (announced 45, 20, 10, 80 min).
 
 #### WiFi App Reset (effect unknown): `$I0,0`
+
+**Fields:** field 0 is `<type>` = `$I0`; Field1 = `0`; nothing else.
 
 The app's "Reset" button sends `$I0,0,!,AA,55` (no data), repeated up to 3 times about 1-2 s apart.
 
@@ -711,10 +746,10 @@ Day mask (`<days>`), the first byte of each schedule (filter cycles, silent time
 
 ![Schedule days (day mask) bit diagram](img/day-mask.svg)
 
-| Bit | Name | Access | Reset | Description |
-|---|---|---|---|---|
-| 7 | Unknown | R/W | 0 | Never seen set. |
-| 6-0 | D6-D0 | R/W | kept | One bit per day; 1 = the schedule runs that day. **D0 = Sunday, D1 = Monday, D2 = Tuesday, D3 = Wednesday, D4 = Thursday, D5 = Friday, D6 = Saturday.** Confirmed (app, 2026-12-03): Sunday only = `01`, Monday only = `02`, Saturday only = `40`, Mon/Wed/Fri = `2A`. Note the clock's day of week is different (Mon = 0). Kept through a power cycle. |
+| Mask | Bit | Name | Access | Reset | Description |
+|---|---|---|---|---|---|
+| 0x80 | 7 | Unknown | R/W | 0 | Never seen set. |
+| 0x7F | 6-0 | D6-D0 | R/W | kept | One bit per day; 1 = the schedule runs that day. **D0 = Sunday, D1 = Monday, D2 = Tuesday, D3 = Wednesday, D4 = Thursday, D5 = Friday, D6 = Saturday.** Confirmed (app, 2026-12-03): Sunday only = `01`, Monday only = `02`, Saturday only = `40`, Mon/Wed/Fri = `2A`. Note the clock's day of week is different (Mon = 0). Kept through a power cycle. |
 
 Values: `7F` = every day, `2A` = Mon/Wed/Fri, `01` = Sunday, `40` = Saturday.
 
@@ -795,6 +830,7 @@ Registers that differed between the two reads (setpoint and 0x43 counter changes
 
 ## 5. Design decisions (2026-12-03)
 
+- **Wait until priming finishes to transmit (switch, default off):** when on, only `$G0` status polls go out until the `$G0` mode bit 0 (priming) is clear and `prime_wait_s` (10 s) has passed. Settings reads, the `$G7`/`$G2` polls, the clock set and HA commands wait (commands are dropped with a log line). Until the first `$G0` arrives the state is unknown, so it holds too.
 - **Poll, don't imitate the WiFi module.** The ESP32 sends `$G0,0` every 5 s when no status arrived, `$G7,0` once a minute and `$G2,0` every 5 minutes (all set at the top of the YAML). We don't answer `$F2` ourselves: a missed boot (ESP32 down, or starting late) would lose it, and boot A showed it isn't needed.
 - **The ESP32 is powered from the spa (JP18, see 2.2)**, so it may miss the boot dump. Nothing may depend on catching it:
   - Clock: with Sync Spa Clock on, set when the ESP32 starts, when `$G2` shows day 09, and at an hourly check if it has drifted.
@@ -838,7 +874,7 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
 
 - **Panel presses on JP18:** a key pressed on the spa's own panel sends nothing on JP18. The only visible effect is the `$G0` status change (and `$A7` for settings). `$A0,0,<key>` is what the ESP32 or the app sends *to* the controller. So Learning Mode shows the effect of a press, not the press itself; the Learn Note (typed by hand) labels it.
 - **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), then per changed field `LEARN MODE: Noticed change in $G0 status, field N changed from a to b. Bits changed: 0xNN` (reply to its own request) or `LEARN MODE: Received message: <type>, ...` (sent by the spa itself); other frame types the same way, `$A7` compared per register, `$G2` not at all. A Learn Note recalls what changed last time. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
-- **Jet 1 accessory** (`accessory.yaml` + `accessory_switch.yaml` or `accessory_fan.yaml`, chosen by the compile option `show_jet1_as_multispeed_fan`): `$G0` field 3, mask 0x03: 0 off, 1 low, 2 high (3 never seen). Option false: one Jet 1 switch = High only (Low is "Recirculation Active"). Option true: Jet 1 Fan (0/50/100 %), Jet 1 Low, Jet 1 High. Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
+- **Jet 1 accessory** (`accessory.yaml` + `accessory_switch.yaml` or `accessory_fan.yaml`, chosen by the compile option `show_pump1_as_multispeed_fan`): `$G0` field 3, mask 0x03: 0 off, 1 low, 2 high (3 never seen). Option false: one Jet 1 switch = High only (Low is "Recirculation Active"). Option true: Jet 1 Fan (0/50/100 %), Jet 1 Low, Jet 1 High. Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
 
 ## Registers 0x43 and 0x7E: what we know (2026-12-15)
 
@@ -921,4 +957,4 @@ does:") above each entity in `esphome-neo-core.yaml`.
 - Filter-cycle day-mask (`$T9`) format is not settled; the owner to work with Claude to settle it (T9 from the ESP is unreliable; the read-back currently does not compare it). Reminder set for about Dec 24.
 - **Special Temp** (one-time boost to 105 or 106 °F from the panel menu, then back to the normal setpoint): so far it can only be set on the panel. Setting it sends nothing on the bus, `$S3` above 104 is silently ignored (105 and 108 tried, no `$A7`), and full reads of 0x00-0xFF with it on showed no change (2026-12-04). Still to check: whether a boost really heats past 104 (start one with the water near 104 and watch the water temperature and heater bits), and whether the boost target is in registers above 0xFF.
 - Raw writes to the setpoint (0x5E) and heat mode (0x5D): untested. `$S3`/`$S4` are used instead; a raw setpoint write probably skips the 104 °F limit, so don't try it on a tub in use.
-- Other tubs: confirm the Jet 2 key and status bit on a tub with a real second pump (2.6).
+- Other tubs: another owner reports pump 2 = key `01` + `<pumps>` bit 2 (0x04); the firmware now takes these as `pump2_key`, `pump2_status_field`, `pump2_status_bitmask`. Waiting for that owner to confirm it works.
