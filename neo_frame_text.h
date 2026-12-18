@@ -10,7 +10,7 @@
 
 struct NeoState {
   bool light, pump1_low, pump1_high, pump2_on, celsius;
-  int pump2_key;   // panel key code of pump 2 (substitution pump2_key)
+  int pump2_panel_button;   // panel key code of pump 2 (substitution pump2_panel_button)
 };
 
 static std::vector<std::string> neo_fields(const std::string &f) {
@@ -109,7 +109,7 @@ static std::string neo_frame_text(const std::string &frame, bool tx, const NeoSt
       if (!tx) return "Jet 1 key pressed (app/panel)";
       return st.pump1_high ? "Turning Jet 1 off (high -> off)" : st.pump1_low ? "Jet 1 key (low -> high)" : "Jet 1 key (off -> low)";
     }
-    if ((int) strtol(f[2].c_str(), NULL, 16) == st.pump2_key)
+    if ((int) strtol(f[2].c_str(), NULL, 16) == st.pump2_panel_button)
       return tx ? (st.pump2_on ? "Turning Jet 2 off (pump 2 key)" : "Turning Jet 2 on (pump 2 key)") : "Jet 2 key pressed (app/panel)";
     if (f[2] == "08") return "Option key pressed (app/panel)";
     if (f[2] == "01") return "Jet 2 key pressed (not this tub's pump 2 key)";

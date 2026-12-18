@@ -274,7 +274,7 @@ registers are the problem.
 
 ## It is the same signature as the 2026-12-04 panel lockup
 
-neo-protocol.md section 2.9 recorded the same seven registers changing during the Dec 4 lockup:
+the local notes `panel-lockup-2026-12-04.md` (not in git) recorded the same seven registers changing during the Dec 4 lockup:
 
 | Reg | Normal (baseline, daily checks Dec 5 to Dec 12) | Dec 4 lockup read | Dec 13 06:00 |
 |---|---|---|---|
@@ -321,7 +321,7 @@ between those two points, so I can't say whether the 16:54 cycle changed them an
 
 | Reg | Baseline | Dec 13 | Meaning (neo-protocol.md) | Verdict |
 |---|---|---|---|---|
-| 0x06, 0x07 | `00` | `01` | unknown, possibly lock flags (2.9) | **Unexplained** |
+| 0x06, 0x07 | `00` | `01` | unknown, possibly lock flags (see the lockup notes) | **Unexplained** |
 | 0x09 | `01` | `00` | unknown, possibly an "enabled" flag | **Unexplained** |
 | 0x1A-0x1D | `FF FF 08 02` | `03 08 0A FF` | unknown, possibly an error-code history | **Unexplained** |
 | 0x43 | `4E` | `C0` | boot/counter byte | expected (it counts) |
@@ -474,7 +474,7 @@ What this shows:
 ## What it might be (speculation, not verified)
 
 - The same state appeared on Dec 4 after the panel misbehaved and the spa was power-cycled, and the panel was
-  working again by the 12:00 read that day (neo-protocol.md steps 7-8, after a boot with JP18 unplugged and then one
+  working again by the 12:00 read that day (the lockup notes, steps 7-8, after a boot with JP18 unplugged and then one
   at 11:47). What actually cleared it on Dec 4 is not known.
 - Two occurrences with an identical signature and both preceded by panel misbehaviour point at the spa controller
   or panel board, not at the ESP32 or HA. The ESP32 never writes 0x00-0x1D (checked in the firmware and the Dec 4

@@ -98,15 +98,16 @@ substitutions:
   # Compile-time only: change it, recompile and flash.
   show_pump1_as_multispeed_fan: "false"
   pump1_package: ${ 'accessory_fan.yaml' if show_pump1_as_multispeed_fan == 'true' else 'accessory_switch.yaml' }
-  pump1_panel_button: "0x00"      # panel key code sent to step pump 1 (off -> low -> high -> off)
-  pump1_status_field: "3"         # which field of the $G0 status frame holds pump 1 (field numbers: see accessory.yaml)
-  pump1_status_bitmask: "0x03"    # which bits of that field: 00 off, 01 low, 02 high
-  # Pump 2 (shown as "Jet 2" in HA). Tubs differ: the tested Neo 1500 has an "Option" output (key 0x08, status in
-  # <heat> = $G0 field 5, bit 0x01). Another owner reports a real second pump: key 0x01, status in <pumps> =
-  # $G0 field 3, bit 0x04 (set pump2_key "0x01", pump2_status_field "3", pump2_status_bitmask "0x04" in your wrapper).
-  pump2_key: "0x08"             # panel key code that toggles pump 2 (0x08 = Option output; 0x01 on the real second pump)
-  pump2_status_field: "5"       # $G0 field that shows pump 2 on/off (5 = <heat>, 3 = <pumps>; field numbers: see accessory.yaml)
-  pump2_status_bitmask: "0x01"  # bit(s) of that field that mean "on" (0x01 = Option output, 0x04 = second pump)
+  # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
+  pump1_panel_button: "0x00"      # panel key code that steps pump 1
+  pump1_status_field: "3"         # $G0 field that shows pump 1 (3 = <pumps>; field numbers: see accessory.yaml)
+  pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
+  # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Tested Neo 1500: an "Option" output, key 0x08, status in
+  # <heat> = $G0 field 5, bit 0x01. A real second pump (reported by another owner): key 0x01, status in
+  # <pumps> = $G0 field 3, bit 0x04. Set the three pump2_ values in your wrapper to match your tub.
+  pump2_panel_button: "0x08"      # panel key code that toggles pump 2 (0x08 = Option output, 0x01 = real second pump)
+  pump2_status_field: "5"         # $G0 field that shows pump 2 (5 = <heat>, 3 = <pumps>; field numbers: see accessory.yaml)
+  pump2_status_bitmask: "0x01"    # bits of that field that mean on (0x01 = Option output, 0x04 = real second pump)
 
 esphome:
   name: ${name}
@@ -771,7 +772,7 @@ script:
           }
           last_by_type[key] = t;
 
-  # Panel/app key press: $A0,0,<key>. 07 light, 00 pump 1 (off/low/high), pump2_key (08 = Option output on the tested tub) pump 2
+  # Panel/app key press: $A0,0,<key>. 07 light, 00 pump 1 (off/low/high), pump2_panel_button (08 = Option output on the tested tub) pump 2
   - id: neo_key
     mode: queued
     parameters:
@@ -1236,7 +1237,7 @@ interval:
                       break;
                   }
                   {
-                    // Learn mode: any bit that is not documented in neo-protocol.md (2.4 `G0`) turns
+                    // Learn mode: any bit that is not documented in neo-protocol.md (3.1 `G0`) turns
                     // the "Unknown Status Bits" sensor on for at least 60 s and is logged at WARN the
                     // first time it is seen (per field, per ESP32 run). Known bits per field:
                     // 2 mode 0x53 (0x02 = overheat has its own sensor), 3 pumps 0x03, 4 acc 0xC0,
@@ -1467,7 +1468,7 @@ interval:
               // Log the frame. INFO: one line naming it. DEBUG: one line with the raw frame,
               // the decoded text and, for status, what changed.
               std::string what = neo_frame_text(buf, false, NeoState{id(lights_on), id(pump_recirc),
-                                              id(pump1), id(pump2_on), id(celsius_mode), ${pump2_key}});
+                                              id(pump1), id(pump2_on), id(celsius_mode), ${pump2_panel_button}});
               // Status changes, worked out on every status frame so switching level is seamless.
               std::string changes;
               if (msg == 1 && !request) {
@@ -1609,7 +1610,7 @@ interval:
             if (f.rfind("\044A4,0,", 0) == 0)   // the reply timeout runs from the actual send
               id(a4_req_ms) = millis();
             std::string desc = neo_frame_text(f, true, NeoState{id(lights_on), id(pump_recirc),
-                                            id(pump1), id(pump2_on), id(celsius_mode), ${pump2_key}});
+                                            id(pump1), id(pump2_on), id(celsius_mode), ${pump2_panel_button}});
             std::string out = f + "\r";
             id(spa_bus).write_array((const uint8_t *) out.c_str(), out.length());
             id(spa_bus).flush();
@@ -1823,15 +1824,15 @@ switch:
   # Jet 1 on = high speed. The key steps Off -> Low -> High -> Off; the spa runs
   # Low (shown as "Recirculation Pump") by itself, e.g. while heating.
   - platform: template
-    # What it does: Second pump / Option output (key set by pump2_key, state read from pump2_status_field and pump2_status_bitmask). On the tested tub the app's Jet 2 control does nothing.
+    # What it does: Second pump / Option output (key set by pump2_panel_button, state read from pump2_status_field and pump2_status_bitmask). On the tested tub the app's Jet 2 control does nothing.
     name: "Jet 2"
     restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
     id: neo_pump2_switch
     lambda: if (!id(bus_ok)) return {}; return id(pump2_on);
     turn_on_action:
-      - lambda: if (!id(pump2_on)) id(neo_key)->execute(${pump2_key});
+      - lambda: if (!id(pump2_on)) id(neo_key)->execute(${pump2_panel_button});
     turn_off_action:
-      - lambda: if (id(pump2_on)) id(neo_key)->execute(${pump2_key});
+      - lambda: if (id(pump2_on)) id(neo_key)->execute(${pump2_panel_button});
 
   # Serenity: $T7,1,<minutes hex>,02 (recirculation, heater and Jet 2 off). On starts it for
   # serenity_minutes. Off sets 1 minute, which ends it within seconds (0 minutes and a

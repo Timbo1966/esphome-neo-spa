@@ -10,7 +10,7 @@ The topside panel connects with a 4-pair RJ-45 cable: 2 wires 5 V, 2 wires groun
 
 - **Transmits:** the controller, and the panel for `$H6` acks.
 - **When:** `$G0` about once a second **only while the panel is awake**, otherwise silent. `$A7` + `$H6` when a setting changes.
-- **Carries:** the same `$G0`, `$G2` and `$A7` frames as JP18 (neo-protocol.md section 2.4), plus `$F0`, `$F2` and `$G1` at power-up.
+- **Carries:** the same `$G0`, `$G2` and `$A7` frames as JP18 (neo-protocol.md section 3.1), plus `$F0`, `$F2` and `$G1` at power-up.
 - Early mistake: the `$G2` day-of-week field was first read as the hour, which made the clock look about 9 h off.
 
 ## 2. Command bus (GREEN pair)
@@ -23,7 +23,7 @@ The topside panel connects with a 4-pair RJ-45 cable: 2 wires 5 V, 2 wires groun
 | `$A0,0,<control>` | button presses; `07` light, `02`-`06` unidentified | Confirmed (panel) |
 | `$S3,0,<value>` | Set Temp, e.g. Temp Up 101 -> 102 sent `$S3,0,66` | Confirmed (panel) |
 | `$S6,1,D,...` | Set Date/Time (from an early capture in the old config header) | Inferred |
-| `$S4` | Set Heat Mode (neo-protocol.md section 2.6) | Confirmed (panel) |
+| `$S4` | Set Heat Mode (neo-protocol.md section 3.3) | Confirmed (panel) |
 | `$I0` | unknown | Unknown |
 | `$G0,0` `$G2,0` `$G1,0,2,7000` `$A7,0,<len>,<addr>` | panel power-up requests for status, clock, identity and register blocks | Confirmed (panel) |
 
