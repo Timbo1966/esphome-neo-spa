@@ -849,7 +849,7 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
 
 - **Panel presses on JP18:** a key pressed on the spa's own panel sends nothing on JP18. The only visible effect is the `$G0` status change (and `$A7` for settings). `$A0,0,<key>` is what the ESP32 or the app sends *to* the controller. So Learning Mode shows the effect of a press, not the press itself; the Learn Note (typed by hand) labels it.
 - **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), then per changed field `LEARN MODE: Noticed change in $G0 status, field N changed from a to b. Bits changed: 0xNN` (reply to its own request) or `LEARN MODE: Received message: <type>, ...` (sent by the spa itself); other frame types the same way, `$A7` compared per register, `$G2` not at all. A Learn Note recalls what changed last time. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
-- **Jet 1 accessory** (`accessory.yaml` + `accessory_switch.yaml` or `accessory_fan.yaml`, chosen by the compile option `show_pump1_as_multispeed_fan`): `$G0` field 3, mask 0x03: 0 off, 1 low, 2 high (3 never seen). Option false: one Jet 1 switch = High only (Low is "Recirculation Active"). Option true: Jet 1 Fan (0/50/100 %), Jet 1 Low, Jet 1 High. Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
+- **Jet 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` field 3, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Jet 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
 
 ### 6.4 Registers 0x43 and 0x7E: what we know (2026-12-15)
 
@@ -923,7 +923,34 @@ does:") above each entity in `esphome-neo-core.yaml`.
 | Sync Spa Clock (switch) | Keep the spa clock set from HA (see Set Date/Time) | `$S6` |
 | Log Level, Restart ESP32 | ESP32 only | |
 
-### 6.9 To-do
+### 6.9 Finding your spa's keys and status bits
+
+Different spas report things in different places. Use this to fill in `pump1_*` and `pump2_*` (and to add something else).
+
+1. **Panel key code.** The code the panel sends for a button. Known on the tested tub: `0x07` light, `0x00` pump 1 (Jet 1; one key steps off -> low -> high -> off), `0x08` the Option output (pump 2 here). Another tub may use other codes (a blower, a waterfall, a second two-speed pump; one owner reports `0x01` for a real second pump).
+2. **Status field and bitmask.** Where the spa says whether it is on. Turn on Learning Mode (Configuration section in Home Assistant): the ESP32 then sends no commands (only status requests) and logs each status change. Type what you are doing in Learn Note (for example "pump 2"), press the panel button, and read the log:
+   `LEARN MODE: Noticed change in $G0 status, field 3 changed from 00 to 01. Bits changed: 0x01`
+   That means field 3, bit 0x01. Press again for the next step: "field 3 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). Field numbers are those in 1.2 and 3.1 (`<type>` is field 0, Field1 is the constant `0`, `<mode>` is Field2, `<pumps>` Field3, `<acc>` Field4, `<heat>` Field5, `<temp>` Field6, `<filter>` Field7). On the tested tub: field 3 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; field 4 bit 0x80 = light, 0x40 = ozone; field 5 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
+3. **Toggle or cycle.** A *toggle* (a light, an option output, a one-speed pump): the key flips it on and off. Use a plain template switch whose state is the status bit, like "Jet 2" and "Light" in `esphome-neo-core.yaml`:
+   ```yaml
+   switch:
+     - platform: template
+       name: "Waterfall"
+       restore_mode: DISABLED
+       lambda: |-
+         if (!id(bus_ok)) return {};
+         return (id(g0_raw)[5] & 0x01) != 0;      // status field 5, bitmask 0x01
+       turn_on_action:
+         - lambda: if ((id(g0_raw)[5] & 0x01) == 0) id(neo_key)->execute(0x08);   // panel key
+       turn_off_action:
+         - lambda: if ((id(g0_raw)[5] & 0x01) != 0) id(neo_key)->execute(0x08);
+   ```
+   A *cycle* (Jet 1): the same key steps through several states. The bitmask value gives the state number (0 off, 1 low, 2 high) and the firmware presses until the target shows. Copy `pump1_state`, `pump1_presses`, the `pump1_goto` script, the 1 s interval and the "Jet 1" switch in `esphome-neo-core.yaml`, and change the numbers.
+4. **Two-bit values.** If the two bits are 0x03, a value of 3 is not expected: it is shown as unknown and the switch does nothing until the state is one of the known steps again.
+5. **Reversed meaning is not supported.** If your low and high bits are the other way round, swap the state numbers in `pump1_goto`.
+6. **Compile-time.** After editing a substitution you must recompile and flash. Entity names and ids change only when you change `name:` or `id:`.
+
+### 6.10 To-do
 
 - Factory reset: the command is unknown, so the button sends nothing (`factory_reset_command: UNCONFIRMED`). Waiting for the owner.
 - Device timeouts: factory reset the spa, then re-test the `$T3` mapping and units (raw 15, 35, 30, 42 min vs the manual defaults: light 60, blower 15, jet low 60, jet high 15).

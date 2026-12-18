@@ -91,22 +91,16 @@ substitutions:
 
   # ---- tub options ----
   serenity_minutes: "30"   # "Serenity" switch: 5-240 min (recirculation, heater and Jet 2 off)
-  # ---- Pump 1 accessory, shown as "Jet 1" in HA (see accessory.yaml for what these mean and how to find them for another spa) ----
-  # Pump 1 ("Jet 1" in HA) as ONE multispeed fan (Off/Low/High + Low/High switches + state text) instead of ONE on/off switch.
-  # "false" (default): the Jet 1 entity is a single switch (means High: on only at High; Low is the "Recirculation Active" sensor; turning it on presses the key until High is reached).
-  # "true": the Jet 1 Fan, Jet 1 Low and Jet 1 High entities are created and the Jet 1 switch is NOT (it would be redundant).
-  # Compile-time only: change it, recompile and flash.
-  show_pump1_as_multispeed_fan: "false"
-  pump1_package: ${ 'accessory_fan.yaml' if show_pump1_as_multispeed_fan == 'true' else 'accessory_switch.yaml' }
+  # ---- Pumps (shown as "Jet 1" and "Jet 2" in HA). To find these values for another spa, see docs/neo-protocol.md, "Finding your spa's keys and status bits" ----
   # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
   pump1_panel_button: "0x00"      # panel key code that steps pump 1
-  pump1_status_field: "3"         # $G0 field that shows pump 1 (3 = <pumps>; field numbers: see accessory.yaml)
+  pump1_status_field: "3"         # $G0 field that shows pump 1 (3 = <pumps>; field numbers: see docs/neo-protocol.md, 3.1)
   pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
   # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Tested Neo 1500: an "Option" output, key 0x08, status in
   # <heat> = $G0 field 5, bit 0x01. A real second pump (reported by another owner): key 0x01, status in
   # <pumps> = $G0 field 3, bit 0x04. Set the three pump2_ values in your wrapper to match your tub.
   pump2_panel_button: "0x08"      # panel key code that toggles pump 2 (0x08 = Option output, 0x01 = real second pump)
-  pump2_status_field: "5"         # $G0 field that shows pump 2 (5 = <heat>, 3 = <pumps>; field numbers: see accessory.yaml)
+  pump2_status_field: "5"         # $G0 field that shows pump 2 (5 = <heat>, 3 = <pumps>; field numbers: see docs/neo-protocol.md, 3.1)
   pump2_status_bitmask: "0x01"    # bits of that field that mean on (0x01 = Option output, 0x04 = real second pump)
 
 esphome:
@@ -267,29 +261,20 @@ uart:
   flow_control_pin: ${rs485_en}
   baud_rate: 9600
 
-# Accessories defined with the reusable template in accessory.yaml (fan + Low/High switches + state text).
-# To add another cycle accessory (a second 2-speed pump, a blower...) copy this block, change the vars.
 packages:
-  pump1_core: !include
-    file: accessory.yaml    # state tracking, goto script
-    vars:
-      id: pump1
-      name: "Jet 1"
-      panel_button: ${pump1_panel_button}
-      status_field: ${pump1_status_field}
-      status_bitmask: ${pump1_status_bitmask}
-  pump1_controls: !include
-    file: ${pump1_package}   # accessory_fan.yaml or accessory_switch.yaml, see show_pump1_as_multispeed_fan
-    vars:
-      id: pump1
-      name: "Jet 1"
-      panel_button: ${pump1_panel_button}
-      status_field: ${pump1_status_field}
-      status_bitmask: ${pump1_status_bitmask}
   pipe_freeze: !include
     file: ${pipe_package}   # pipe freeze protection, only when pipe_temp_sensor is set
 
 globals:
+  # Pump 1 ("Jet 1") state as the spa reports it: 0 off, 1 low, 2 high, -1 unknown (spa not answering).
+  - id: pump1_state
+    type: int
+    restore_value: no
+    initial_value: '-1'
+  - id: pump1_presses       # key presses used by the current pump1_goto run
+    type: int
+    restore_value: no
+    initial_value: '0'
   - id: bus_ok           # the spa answered within bus_offline_s
     type: bool
     restore_value: no
@@ -428,7 +413,7 @@ globals:
     type: int
     restore_value: no
     initial_value: '0'
-  - id: g0_raw             # raw value of each field of the last $G0 status frame (index = field number, see accessory.yaml)
+  - id: g0_raw             # raw value of each field of the last $G0 status frame (index = field number, see docs/neo-protocol.md, "Finding your spa's keys and status bits")
     type: int[16]
     restore_value: no
   - id: learn_session      # counts Learning Mode starts, so each one starts with a fresh baseline
@@ -654,6 +639,38 @@ globals:
 #  talk over the controller. No dummy byte: that was a MAX13487E fix.
 
 script:
+  # Pump 1 ("Jet 1"): go to a state (0 off, 1 low, 2 high). Presses the panel button ONE time, waits for the next status
+  # frame to show the new state, and repeats until the target is reached (at most 4 presses; a log line says so if it
+  # is not reached). Sometimes one press is enough, sometimes two or three.
+  # "restart" mode: a newer command replaces one still running.
+  - id: pump1_goto
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - delay: 300ms
+      - lambda: |-
+          id(pump1_presses) = 0;
+      - while:
+          condition:
+            lambda: |-
+              if (!id(bus_ok) || !id(control_on)) return false;
+              const int mask = ${pump1_status_bitmask};
+              const int cur = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
+              // states in the cycle are 0..2 (off, low, high)
+              return cur >= 0 && cur <= 2 && cur != target && id(pump1_presses) < 4;
+          then:
+            - lambda: |-
+                id(pump1_presses)++;
+                ESP_LOGI("spa", "Jet 1: press %d of key ${pump1_panel_button} (target state %d)", id(pump1_presses), target);
+                id(neo_key)->execute(${pump1_panel_button});
+            - delay: 1500ms     # time for the key to be sent and the next status frame to arrive
+      - lambda: |-
+          const int mask = ${pump1_status_bitmask};
+          const int cur = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
+          if (!id(bus_ok) || !id(control_on)) ESP_LOGW("spa", "Jet 1: not changing state (spa not answering or control off)");
+          else if (cur < 0 || cur > 2) ESP_LOGW("spa", "Jet 1: unexpected state %d, nothing pressed", cur);
+          else if (cur != target) ESP_LOGW("spa", "Jet 1: target state %d not reached after %d presses (now %d)", target, id(pump1_presses), cur);
   - id: factory_confirm_timeout   # turns Confirm Factory Reset off again after factory_confirm_s
     mode: restart
     then:
@@ -877,6 +894,13 @@ script:
 # =====================================================================
 
 interval:
+  # Once a second: work out pump 1 ("Jet 1") state from the last status frame (-1 = spa not answering).
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (!id(bus_ok)) { id(pump1_state) = -1; return; }
+          const int mask = ${pump1_status_bitmask};
+          id(pump1_state) = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
   # Hot Tub Alarm: collect the active included alarms once a second and publish on change.
   - interval: 1s
     then:
@@ -1799,6 +1823,23 @@ climate:
 # =====================================================================
 
 switch:
+  # Jet 1 = pump 1: on at High only (off at Off or Low; Low is the "Recirculation Active" sensor). Unknown when the spa is not answering.
+  # Turning it ON presses the panel key until High is reached (one press from Low, two from Off, max 4, each press checked against
+  # the next status frame). Turning it OFF from High presses until Off. Off while at Low: nothing is pressed (it already showed off).
+  - platform: template
+    # What it does: Jet 1: on at High only. Turn on = press until High, turn off = press until Off. Low is shown by Recirculation Active.
+    name: "Jet 1"
+    id: pump1_switch
+    restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
+    lambda: |-
+      if (!id(bus_ok)) return {};
+      return id(pump1_state) == 2;
+    turn_on_action:
+      - lambda: id(pump1_goto)->execute(2);
+    turn_off_action:
+      - lambda: |-
+          if (id(pump1_state) == 2) id(pump1_goto)->execute(0);
+          else if (id(pump1_state) == 1) ESP_LOGI("spa", "Jet 1: switched off while at Low, nothing pressed");
   - platform: template
     # What it does: Safety switch for "Reset To Factory Default": turn on, then press the button. Turns itself off after ${factory_confirm_s} s.
     name: "Confirm Factory Reset"

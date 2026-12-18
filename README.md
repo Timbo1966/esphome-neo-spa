@@ -23,7 +23,7 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Protocol decoder:** `neo_frame_text.h` (`neo_frame_text()`) writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Economy").
 - **Log levels:** INFO shows changes only, DEBUG shows every frame. The Log Level select in HA is kept in flash and applied at boot; the ESP32 logs `Log level at boot: <level>` (at INFO, so you see it unless the level is WARN or ERROR) and `Log level now: <level>` each time a log client connects. `log_level` in your wrapper is only the first-boot default. Entities refresh from the ESP32's register copy every second and send to HA only on a change or once a minute, so HA is not flooded.
 - **Register watch:** `captures/registers/regwatch.py` compares the spa's registers with a baseline every day and flags unknown changes (it caught the Heater Overheat signature).
-- **Jet 1 as a switch or a fan (compile option `show_pump1_as_multispeed_fan`, default `"false"`)**: false gives one Jet 1 switch that means High (on only at High; Low is the "Recirculation Active" sensor; turning it on presses the panel key until High is reached, checking the status frame after each press). true gives a Jet 1 Fan (Off / Low 50% / High 100%) plus Jet 1 Low and Jet 1 High switches, and no plain switch. Defined in `accessory.yaml` (core), `accessory_switch.yaml` and `accessory_fan.yaml`; `accessory.yaml` explains how to add an accessory for a different spa.
+- **Jet 1 switch:** one switch that means High (on only at High; Low is the "Recirculation Active" sensor). Turning it on presses the panel key until High is reached, checking the status frame after each press (at most 4 presses); turning it off from High presses until Off. How to find the key and status bits for a different spa: `docs/neo-protocol.md`, "Finding your spa's keys and status bits".
 - **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `LEARN MODE: Noticed change in $G0 status, field 4 changed from 00 to 80. Bits changed: 0x80` (field = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). A Learn Note labels a press and shows what changed last time. It does not find the key code needed to press the button.
 
 ## Requirements
@@ -81,7 +81,7 @@ These change something on the spa. They are the ones to put on a dashboard.
 | ----------------------- | ------------------------------------------------------------ |
 | Hot Tub (climate)       | The set temperature (60-104 F), heating status and the heat mode as presets Normal / Economy / Vacation (same setting as Heat Mode). Picking a preset leaves the set temperature to the spa. The spa has no heater off, so choosing Off does nothing. The card shows "heating" while the heater bit is on and "idle" otherwise. |
 | Light (switch)          | Tub light on/off (the panel Light key toggles it). Shows unknown while the spa is not answering. |
-| Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. With `show_pump1_as_multispeed_fan: "true"` this switch is replaced by Jet 1 Fan (Off / Low 50% / High 100%) and the Jet 1 Low and Jet 1 High switches. |
+| Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. |
 | Jet 2 (switch)          | Second pump or Option output. The key is `pump2_panel_button` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `3` and `0x04`. Shows unknown while the spa is not answering. |
 | Serenity (switch)       | Starts Serenity mode for `serenity_minutes` (default 30): quiet mode with recirculation, the heater and Jet 2 off; the light is not affected. It ends by itself or at the panel. |
 | Heat Mode (select)      | Normal, Economy (the spa checks the water temperature less often) or Vacation (setpoint 60 F). See Heat modes below. |
@@ -300,7 +300,6 @@ When connecting the cable to JP18 your fingers are an inch away from 220V AC @ 6
 - `esphome-neo-spa.yaml`: compatibility file for older installs; it only includes `esphome-neo-core.yaml`.
 - `neo_frame_text.h`: plain-English text for frames in the ESP32 log; log text only, changes no behaviour.
 - `neo_schedule.h`: schedule and date helpers; this one affects behaviour (Silent/No Heat Time Active, Filter Cycle Failure, Filter Change Required).
-- `accessory.yaml`, `accessory_switch.yaml`, `accessory_fan.yaml`: Jet 1 as a switch or a fan; `accessory.yaml` explains how to add an accessory for a different spa.
 - `docs/`: protocol and bus documentation (start with `docs/neo-protocol.md`).
 
 ## Installation (ESPHome)
@@ -322,7 +321,6 @@ Or from a terminal, create hot-tub.yaml in the ESPhome config directory and past
 substitutions:
   name: neo-hot-tub
   friendly_name: Hot Tub
-  show_pump1_as_multispeed_fan: "false"   # true = Jet 1 presents as a /Off/Low/High fan instead of a switch. Not recommended.
 packages:
   waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # pulls code straight from Github
 api:

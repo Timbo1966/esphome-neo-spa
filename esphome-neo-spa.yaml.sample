@@ -25,10 +25,6 @@ substitutions:
   temp_max:  "104"         # the panel enforces 104
   temp_step: "1"
 
-  # Jet 1 in Home Assistant: ONE on/off switch ("false", default) or a multispeed fan with
-  # Low / High switches instead ("true"). Never both. Compile-time: change, recompile, flash.
-  show_pump1_as_multispeed_fan: "false"
-
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
   # pipe_temp_sensor: "sensor.spa_pipe_temperature"
 
