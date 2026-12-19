@@ -13,7 +13,8 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Non-invasive connection:** Plugs into the JP18 RS-485 WiFi header on the mainboard; no splicing of the top panel wires.
 - **Thermostat:** The ESP presents a Home Assistant climate entity for water temperature and setpoint, with the spa heat modes as presets: **Normal**, **Economy** (the panel calls it Energy Saving) and **Vacation**. It works with the stock thermostat card, including the "Climate preset modes" dropdown. It shows only what the spa reports, so a change appears once the spa confirms it. The card shows "heating" only while the spa's heater bit is set (`$G0` field 5 bit 7 low, field 7 bit 7 high), otherwise "idle". The spa has no heater off: Off is listed, but choosing it does nothing. 
 - **Jets, light, Serenity:** Switches for Light, Jet 1 (on = high speed), Jet 2 and Serenity (on = `serenity_minutes`, 30 by default; some tubs need a different `pump2_panel_button` and status bit).
-- **Pipe freeze protection (optional):** with a temperature sensor on the spa's pipes, the ESP32 starts recirculation (Jet 1 low) when the pipes drop below a trigger (50 F), even in Silent Time. **It depends on Home Assistant:** the pipe temperature comes from there, so if Home Assistant, WiFi or the sensor is down there is **no protection** (only a warning in the log). It does not notice a sensor stuck on its last value, cannot help if the power is out or the spa is not answering, raises no alarm, and has not yet been proven in a real freeze. Do not rely on it as your only freeze protection. See "Pipe freeze protection".
+- **Pipe freeze protection (optional):** with a temperature sensor on the spa's pipes, the ESP32 starts recirculation (Jet 1 low) when the pipes drop below a trigger (default 50F), even in Silent Time or when pump is inactive. Once recirculation is active the spa should heat to your setpoint. The idea is to prevent unprotected pipes freezing even though the hot tub is not. With the tub kept hot, the pipes may never get that cold. It matters most on Vacation Mode or a low set temperature. **It depends on Home Assistant:** the pipe temperature comes from there, so if Home Assistant, WiFi or the sensor is down there is **no protection** (only a warning in the log). It does not notice a sensor stuck on its last value, cannot help if the power is out or the spa is not answering, raises no alarm, and has not yet been proven in a real freeze. Do not rely on it as your only freeze protection. To enable, edit the `pipe_temp_sensor`substitution in the wrapper yaml file, recompile and upload.
+
 - **Schedules and settings:** Filter Cycles 1-4, No Heat Time and Silent Time (start time and length), Heat Mode (Normal / Economy / Vacation), Temperature Units, Language, Panel Lock (Off / Panel / Temp / Menu) and Rotate Display, set from HA. Panel changes show up too, because settings are re-read every 10 minutes (setpoint, heat mode and units are announced by the spa at once; schedule changes made on the panel appear at the next re-read). See "Periodic settings check" in `docs/neo-protocol.md`; the interval is the `settings_read_s` setting.
 - **Energy Interval:** A number (Configuration, 15-240 min in steps of 15) for how often the spa wakes to check the temperature. It writes register 0x59 (minutes, as hex) and the write is read back and verified like any other (look for `Change confirmed: register 0x59 = <minutes>` in the log; the spa's own Energy Interval menu should show the same). Around 30 minutes is advised; the spa ships at 240 (4 h). The reading and the heater depend on it: see the limitations below.
 - **Filter change reminder:** "Change Filter Now" (button; the confirmation is done on the dashboard, see below; stores today as "Filter Last Changed", a configuration date that survives reboots), "Filter Change Frequency" (days, 1-730, default 180) and "Filter Change Required" (problem sensor: on when today minus the last change is more than the frequency; off until the button has been pressed once).
@@ -226,26 +227,6 @@ The card above is one `custom:vertical-stack-in-card` with a photo background, t
 [Download custom card YAML here](docs/sample-card.yaml)
 
 
-
-## Pipe freeze protection
-
-*THIS IS STILL UNDER DEVELOPMENT*
-
-Optional. Put a temperature sensor on the spa's pipes, add it to Home Assistant, and set its entity id in your wrapper:
-
-```yaml
-substitutions:
-  pipe_temp_sensor: "sensor.spa_pipe_temperature"   # degrees F
-```
-
-The entity id is built into the firmware, so changing it needs a compile and install.
-
-- When the pipes are below **Pipe Freeze Trigger** (50 F) and Jet 1 is off, the ESP32 presses the Jet 1 key once, which starts recirculation (Jet 1 low).
-- The spa then heats if the water is below your set temperature, and stops the pump on its own timer. If the pipes are still cold, it is started again after `pipe_freeze_cooldown_min` (5).
-- It works during Silent Time too. It never turns anything off and never changes the set temperature or heat mode.
-- With the tub kept hot, the pipes may never get that cold. It matters most on Vacation or a low set temperature.
-- It does nothing in Learning Mode, when Enable Hot Tub Control is off, or when the spa is not answering.
-  **It relies on Home Assistant.** If Home Assistant, WiFi or the sensor is down, there is no pipe temperature and no protection (a warning is logged). A sensor with a flat battery that keeps showing its last value is not detected.
 
 ## Hardware
 
