@@ -17,7 +17,6 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Schedules and settings:** Filter Cycles 1-4, No Heat Time and Silent Time (start time and length), Heat Mode (Normal / Economy / Vacation), Temperature Units, Language, Panel Lock (Off / Panel / Temp / Menu) and Rotate Display, set from HA. Panel changes show up too, because settings are re-read every 10 minutes (setpoint, heat mode and units are announced by the spa at once; schedule changes made on the panel appear at the next re-read). See "Periodic settings check" in `docs/neo-protocol.md`; the interval is the `settings_read_s` setting.
 - **Energy Interval:** A number (Configuration, 15-240 min in steps of 15) for how often the spa wakes to check the temperature. It writes register 0x59 (minutes, as hex) and the write is read back and verified like any other (look for `Change confirmed: register 0x59 = <minutes>` in the log; the spa's own Energy Interval menu should show the same). Around 30 minutes is advised; the spa ships at 240 (4 h). The reading and the heater depend on it: see the limitations below.
 - **Filter change reminder:** "Change Filter Now" (button; the confirmation is done on the dashboard, see below; stores today as "Filter Last Changed", a configuration date that survives reboots), "Filter Change Frequency" (days, 1-730, default 180) and "Filter Change Required" (problem sensor: on when today minus the last change is more than the frequency; off until the button has been pressed once).
-- **Factory reset (not active yet):** "Reset To Factory Default" button plus a "Confirm Factory Reset" switch (turns itself off after 30 s; the button does nothing unless it is on). The reset command is not known yet (`factory_reset_command: UNCONFIRMED`), so even when confirmed the firmware only logs `PRETEND: factory reset` and sends no frame.
 - **Write verification:** Every write is read back (about 1 s later) and logged as "Change confirmed" or "Change NOT confirmed".
 - **Clock sync:** With the Sync Spa Clock switch on, the spa clock is set from HA when the ESP32 or the spa starts, and corrected at an hourly check if it has drifted.
 - **Protocol decoder:** `neo_frame_text.h` (`neo_frame_text()`) writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Economy").
@@ -65,7 +64,7 @@ These come from the ESP32 design, the RS-485 bus and the code.
 ## Ongoing Development
 
 - **Setting a filter cycle through the `set_filter_cycle` action also changes its days.** The action sends the start and length (`$S5`) and then `$T9` with "every day", which replaces whatever days the cycle had. The `$T9` format is also not settled (it has stored wrong day masks before, see `docs/neo-protocol.md`). The Filter Cycle start and length entities in Home Assistant send only `$S5` and leave the days alone. Until this is fixed, set filter days at the panel and don't use the action on a cycle that doesn't run every day.
-- **Known commands only:** Only commands seen on the bus or in the app are sent. The RETURN key code, Cleaner Cycle, some device timeouts, service mode and factory reset are not known yet.
+- **Known commands only:** Only commands seen on the bus or in the app are sent. The RETURN key code, Cleaner Cycle, some device timeouts and service mode are not known yet.
 
 
 
@@ -129,7 +128,6 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Enable Hot Tub Control (switch)                              | Master switch. Off = listen only: the ESP32 sends nothing to the spa. |
 | Learning Mode (switch) and Learn Note (text)                 | Sends no commands (status polling only) and logs each status change with the field and bits that changed. Type the Learn Note before pressing a panel button. Off after a reboot. |
 | Log Level (select)                                           | How much the ESP32 logs. Kept across reboots.                |
-| Reset To Factory Default (button) and Confirm Factory Reset (switch) | Not active yet: the command is unknown, so even when confirmed only a log line is written and nothing is sent. |
 | Restart ESP32 (button)                                       | Reboots the ESP32 only, not the spa.                         |
 
 ### Sensors

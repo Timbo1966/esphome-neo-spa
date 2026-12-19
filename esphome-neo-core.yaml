@@ -66,11 +66,6 @@ substitutions:
   # Energy Interval write command (confirmed by the owner 2026-12-15): one register, 0x59, value in minutes as hex.
   # %02X is replaced by the minutes. Set it to 'UNCONFIRMED' to make the number log "PRETEND WRITE" and send nothing.
   energy_interval_command: '\044A9,1,01,59,%02X,!,AA,55'
-  # Factory reset command. While this says UNCONFIRMED the "Reset To Factory Default" button only logs
-  # "PRETEND WRITE" and sends nothing. Do NOT fill this in until the real frame has been captured from the app or
-  # the panel (the app's Reset is probably `$I0,0`, seen but never tested; unknown). A reset wipes ALL spa settings.
-  factory_reset_command: 'UNCONFIRMED'
-  factory_confirm_s: "30"             # Confirm Factory Reset switch turns itself off after this many seconds
 
   # ---- pipe freeze protection (see pipe_freeze.yaml) ----
   # A Home Assistant temperature sensor on the spa's pipes, in degrees F. Empty = feature not built.
@@ -675,11 +670,6 @@ script:
           if (!id(bus_ok) || !id(control_on)) ESP_LOGW("spa", "Jet 1: not changing state (spa not answering or control off)");
           else if (cur < 0 || cur > 2) ESP_LOGW("spa", "Jet 1: unexpected state %d, nothing pressed", cur);
           else if (!((target == 0) ? (cur != 2) : (cur == target))) ESP_LOGW("spa", "Jet 1: target state %d not reached after %d presses (now %d)", target, id(pump1_presses), cur);
-  - id: factory_confirm_timeout   # turns Confirm Factory Reset off again after factory_confirm_s
-    mode: restart
-    then:
-      - delay: ${factory_confirm_s}s
-      - switch.turn_off: factory_confirm
   - id: neo_send
     parameters:
       frame: string
@@ -1855,17 +1845,6 @@ switch:
           if (id(pump1_state) == 2) id(pump1_goto)->execute(0);
           else if (id(pump1_state) == 1) ESP_LOGI("spa", "Jet 1: switched off while at Low, nothing pressed");
   - platform: template
-    # What it does: Safety switch for "Reset To Factory Default": turn on, then press the button. Turns itself off after ${factory_confirm_s} s.
-    name: "Confirm Factory Reset"
-    id: factory_confirm
-    entity_category: config
-    icon: mdi:shield-alert
-    optimistic: true
-    restore_mode: ALWAYS_OFF
-    turn_on_action:
-      - script.execute: factory_confirm_timeout
-
-  - platform: template
     # What it does: Tub light on/off (panel Light key; the spa has one key for toggling).
     name: "Light"
     restore_mode: DISABLED   # never run the on/off action at ESP32 start-up
@@ -2515,25 +2494,6 @@ button:
           call.set_date(now.year, now.month, now.day_of_month);
           call.perform();
           ESP_LOGI("spa", "Filter change recorded for %04d-%02d-%02d", now.year, now.month, now.day_of_month);
-
-  - platform: template
-    # What it does: Resets ALL spa settings to factory defaults. Does nothing unless "Confirm Factory Reset" is on. Sends nothing until the command is known.
-    name: "Reset To Factory Default"
-    entity_category: config
-    icon: mdi:factory
-    on_press:
-      - lambda: |-
-          if (!id(factory_confirm).state) {
-            ESP_LOGW("spa", "Factory reset ignored: turn on Confirm Factory Reset first (it turns itself off after ${factory_confirm_s} s)");
-            return;
-          }
-          id(factory_confirm).turn_off();
-          if (std::string("${factory_reset_command}") == "UNCONFIRMED") {
-            ESP_LOGW("spa", "PRETEND: factory reset (command unconfirmed, nothing sent)");
-            return;
-          }
-          ESP_LOGW("spa", "Factory reset: sending ${factory_reset_command}");
-          id(neo_send)->execute(std::string("${factory_reset_command}"));   // neo_send sends nothing in Learning Mode
 
   # Reboots the ESP32 only (not the spa). Shows under Configuration on the device page.
   - platform: restart

@@ -932,7 +932,6 @@ does:") above each entity in `esphome-neo-core.yaml`.
 | Device timeouts (no entity yet) | Auto-off for pump high/low and light | 0x46-0x49, `$T3` |
 | Light, Jet 1, Jet 2 | Panel keys | `$A0` |
 | Change Filter Now (button), Filter Last Changed (config date), Filter Change Frequency (days, default 180), Filter Change Required (problem sensor) | Filter change reminder, kept in the ESP32 only | ESP only |
-| Reset To Factory Default (button), Confirm Factory Reset (switch, off by itself after 30 s) | Factory reset. **Command unknown**: `factory_reset_command` is `UNCONFIRMED`, so the button only logs `PRETEND: factory reset` and sends nothing | Unknown |
 | Learning Mode, Learn Note | Sends status requests only; logs what changed (see "Learning Mode") | `$G0`, `$G7` |
 | Enable Hot Tub Control | Master switch: off = send nothing | ESP only |
 | Sync Spa Clock (switch) | Keep the spa clock set from HA (see Set Date/Time) | `$S6` |
@@ -967,8 +966,7 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
 
 ### 6.10 To-do
 
-- Factory reset: the command is unknown, so the button sends nothing (`factory_reset_command: UNCONFIRMED`). Waiting for the owner.
-- Device timeouts: factory reset the spa, then re-test the `$T3` mapping and units (raw 15, 35, 30, 42 min vs the manual defaults: light 60, blower 15, jet low 60, jet high 15).
+- Device timeouts: re-test the `$T3` mapping and units (raw 15, 35, 30, 42 min vs the manual defaults: light 60, blower 15, jet low 60, jet high 15).
 - Unknown panel commands: Cleaner Cycle register, Service mode, Reset Wi-Fi, Demo mode, the RETURN key code.
 - Static photo of the tub as the card background.
 - Filter-cycle day-mask (`$T9`) format is not settled; the owner to work with Claude to settle it (T9 from the ESP is unreliable; the read-back currently does not compare it). Reminder set for about Dec 24.
