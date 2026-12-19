@@ -66,10 +66,9 @@ substitutions:
   # Energy Interval write command (confirmed by the owner 2026-12-15): one register, 0x59, value in minutes as hex.
   # %02X is replaced by the minutes. Set it to 'UNCONFIRMED' to make the number log "PRETEND WRITE" and send nothing.
   energy_interval_command: '\044A9,1,01,59,%02X,!,AA,55'
-
-  # ---- pipe freeze protection (see pipe_freeze.yaml) ----
-  # A Home Assistant temperature sensor on the spa's pipes, in degrees F. Empty = feature not built.
-  # Set it in your own YAML. Compile-time only: change it, recompile and flash.
+   
+  # ---- Pipe freeze protection - requires optional external sensor under the spa where the pipes & hoses are (see pipe_freeze.yaml) ----
+  # Enter the full Home Assistant ID of the sensor below, then compile and upload. Empty = feature not built.
   pipe_temp_sensor: ""
   pipe_package: ${ 'pipe_freeze.yaml' if pipe_temp_sensor else 'pipe_freeze_off.yaml' }
   pipe_freeze_default_f: "50"      # Pipe Freeze Trigger before you set it (HA remembers your value)
