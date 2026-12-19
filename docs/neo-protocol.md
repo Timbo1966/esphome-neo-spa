@@ -1,26 +1,26 @@
-# Waterway NEO 1500 RS-485 protocol
+# Waterway NEO 1500 Protocol
 
 > **Development work in progress.** This document is updated as the protocol is worked out; some details are still unconfirmed (see the confidence labels and section 4).
 
-CalSpas tub, Waterway NEO 1500 controller. Combined reference, updated 2026-12-16. The RJ-45 topside panel cable is covered separately in [neo-top-panel.md](neo-top-panel.md).
+This protocol decode was performed on a Waterway NEO 1500 controller in a CalSpas tub by sniffing communication between the Waterway WiFi module 775-0504 and the controller using a Y-cable connected to JP18.
 
-"ESP32" below means our board (an M5Stack AtomS3 Lite, ESP32-S3) running ESPHome. "WiFi module" means the Waterway WiFi module 775-0504.
+The RJ-45 topside panel communication is covered separately in [neo-top-panel.md](neo-top-panel.md) however this is incomplete as that route was abandoned.
+
+
 
 **Confidence labels**
 
 | Label | Meaning |
 |---|---|
 | **Confirmed (ESP32)** | We sent it and the controller's reply proved it worked. |
-| **Confirmed (app)** | The Waterway app sent it through the WiFi module and the controller answered (Nov 12 tcpdumps `captures/neo1-4.pcap`, Nov 30 Y-cable log). Not yet sent by us. |
+| **Confirmed (app)** | The Waterway app sent it through the WiFi module and the controller answered |
 | **Confirmed (panel)** | Seen on the RJ-45 panel cable when a panel button was pressed. |
 | **Inferred** | Fits every log so far, not tested directly. |
 | **Unknown** | Seen, meaning not worked out. |
 
-Examples use Wednesday 2 December 2026, 9:15 PM.
-
 ---
 
-## 1. Common to all buses
+## 1. Introduction
 
 ### 1.1 Electrical
 
@@ -28,54 +28,21 @@ Examples use Wednesday 2 December 2026, 9:15 PM.
 |---|---|
 | Signalling | RS-485, half duplex, A/B pair + ground |
 | Serial | 9600 baud, 8N1 (parity sweep 2026-11-30: None = clean, Even/Odd = all errors) |
-| Transceiver | 3.3 V with a direction pin driven by the ESP32 (MAX3485 class). Not 5 V MAX485. |
-
-**A/B polarity trap.** Swapped A/B gives consistent garbage, or a stream of `00` bytes with framing errors, at the right settings. Swap A/B before touching parity or stop bits. Idle voltages are not a reliable polarity guide.
 
 **Auto-direction transceivers do not work here** (U094 / CA-IS3082W, Atomic RS485 Base, MAX13487E). They only drive "0" bits and rely on bias resistors for "1" bits. The WiFi module loads the pair with about 200-300 ohm, so idle A-B collapses to about 0.06 V and the controller can't read our "1"s. A MAX3485 with its enable pin driven by the ESP32 worked on the first try.
 
-### 1.2 Frame format
+### 1.3 Notes
 
-```
-$<type>,Field1,Field2,...,!,AA,55<CR>
-```
+- Jet 1 is a two-speed pump (Jet 2 may also be two-speed in some configurations). Jet1 Low speed is commonly called "recirculate" because that's all it does. Control over Jet on low is limited, in most cases its controlled by the spa itself. For example, it's not possibleto heat without recirc running, as that would overheat and damage the heater.
+- In some tubs, Pump 2 is referred to as an "Option" pump. Other times it is just "Pump 2". The configuration is set by the manufacturer at build time.
+- Generally speaking, the code and docs say "pumpX"; "JetX" are the names on the Home Assistant entities only and may not map exactly in some cases. Tub configurations vary between models, so the pumps are set by three substitutions (in the wrapper):
+-  `pump2_panel_button`,  `pump2_status_field`, and `pump2_status_bitmask`. Be sure to edit them as needed for your configuration
 
-**Field numbering (all frame types).** `<type>` (`$G0`, `$A7`, `$S6` ...) is field 0. The fields after it are numbered from 1: Field1, Field2, ... up to the `!` of the trailer. Docs name a field (`<mode>`, `<pumps>`, `<count>`) and give its number once, in the layout table of that frame type. Numbers are used by the firmware where it takes one: the `*_status_field` substitutions, Learning Mode's "field N changed" log lines and the `g0_raw[]` array all use these numbers (Learning Mode's field 3 is `<pumps>`).
-
-- ASCII text. Commas are real bytes (0x2C). `$` starts a frame, `\r` (0x0D) ends it. No `\n`, no preamble.
-- `!,AA,55` is a fixed trailer on every frame. **No checksum** (no sum, XOR or CRC fits).
-- Field 1 is `0` on status, reads and simple commands, and `1` on settings writes (`$S5`, `$S6`, `$S8`, `$T3`-`$T9`, `$A9`). Always send it exactly as shown.
-- **Encodings differ per message, the biggest gotcha:**
-  - `$G0`, `$A4`, `$A7`, `$S3`, `$G7`: hex (`5A` = 90).
-  - `$G2` clock and `$S6`: decimal digits (`21` = 21).
-  - Schedules (filter, silent, no-heat) in registers and in `$S5`/`$A9`/`$G9`: BCD-style, hex digits read as decimal (`0x23` = 23 h).
-
-Raw bytes of a real frame, `$A0,0,07,!,AA,55\r`:
-```
-24 41 30 2C 30 2C 30 37 2C 21 2C 41 41 2C 35 35 0D
-$  A  0  ,  0  ,  0  7  ,  !  ,  A  A  ,  5  5  CR
-```
-
-### 1.3 Names used on this tub
-
-| Our name | Panel / app name | Notes |
-|---|---|---|
-| Jet 1 | Pump 1 / Jet 1 | Two speeds. Low = "recirculate" on the panel; high = jets. |
-| Recirculation Active | recirc icon | Jet 1 on low. The spa runs it by itself (after priming, while heating, during filter cycles, and during the short Energy Interval run below). We never set it. |
-| Jet 2 (pump 2) | "Option" in the app | Runs the second pump on this tub, through the Option output. The app's "Jet 2" control does nothing here. On a tub with a real second pump (reported by another owner, 2026-12-18) the key is `01` and the status is `<pumps>` bit 2. |
-| Economy | Energy Saving, "E" icon | Heat mode 01. |
-
-Terminology: the code and docs say "pump"; "Jet 1" and "Jet 2" are the names on the Home Assistant entities only. Tub configurations vary between models, so pump 2 is set by three substitutions (in the wrapper): `pump2_panel_button` (`0x08` here, `0x01` on the reported tub), `pump2_status_field` (`5` = `<heat>` here, `3` = `<pumps>` on the reported tub) and `pump2_status_bitmask` (`0x01` here, `0x04` on the reported tub).
-
-**Energy Interval** (older notes call it "mandatory recirculation"). On a timer the spa runs Jet 1 on low for about 60 s, with no ozone, no Jet 2 and no light, to get a fresh water temperature. The `$G0` `<filter>` field shows `08` during it (3.1); the firmware reports it as "Energy Interval Run".
-
-- **The period is register 0x59, in minutes. Confirmed (2026-12-15):** set to 30, it ran at :05 and :35, 14 times in a row from 16:35 to 23:05. The spa shipped at `F0` = 240 (4 h). The CalSpas manual calls it *Energy Interval* and suggests 15 minutes for cold climates.
-- **If the water needs heat,** the heater starts about 35 s into the run and the pump keeps going until the spa is satisfied. The run bit clears after about 7 minutes even if heating continues.
-- **Silent Time and filter cycles.** No run shows during a filter cycle (seen 2026-12-06 to 12-11). Silent Time stops them too (seen: no run at 23:35 on 2026-12-15 with Silent Time from 23:05).
+**Energy Interval** Every X minutes (as set in the spa configuration) the spa runs Jet 1 on low for about 60 s, with no ozone, no Jet 2 and no light, to get a fresh water temperature. The heater will start if needed to reach the setpoint. If not heating, and not in a Filter Cycle, the spa will not check the temperature until the next Energy Interval.  This is the Neo spa design, not this interface.  The Neo manual suggests 15 minutes for cold climates where the temp could be dropping quickly.  In warmer climates, an hour or more is fine.
 
 ---
 
-## 2. JP18 (WiFi bus)
+2. JP18 (WiFi bus)
 
 ### 2.1 Physical
 
@@ -128,62 +95,83 @@ These WiFi module messages are ignored and not counted too, but their use is kno
 
 ---
 
-## 3. Messages and registers
+## 3. Communication Protocol
 
-### 3.1 Controller Broadcasts
-
-#### `$G0` status
-
-**When:** see "When status frames are sent" below. In short: the controller sends it by itself, irregularly and often (every 1-3 s while the circulation pump runs, almost never when idle), right after any command, and in reply to `$G0,0`. The ESP32 listens, and asks for it only after 5 s without one.
-
-#### When status (`$G0`) frames are sent
-
-Measured on 2026-12-13, 09:35-14:07 MT (4.5 h, DEBUG log, no WiFi module, spa heating then idle); 6,563 `$G0` frames:
-
-| Source | Frames | Share |
-|---|---|---|
-| Reply to an ESP32 `$G0,0` poll (within 0.6 s of our TX) | 1,436 | 22% |
-| After another command we sent (the spa's reply) | 84 | 1% |
-| **Unprompted** (no TX of ours in the 0.6 s before) | 5,043 | 77% |
-
-- **The spa sends status by itself, irregularly.** Inside bursts the spacing is about 1 s (median 1.04 s); overall 0-51 frames a minute. There is no fixed 5 s cadence from the controller. Seen, high confidence.
-- **It depends on activity.** With the circulation pump on (heating, filter cycles): about 18-20 unprompted frames a minute (one per 3 s) over 256 minutes. Heater low stage: about 5 a minute. Idle (pump and heater off): about 0.6 a minute, but that sample is only 7 minutes. Association, not proven cause: the pump runs through all heating, so pump and heater can't be told apart here. Jets, panel activity and priming were not studied. Medium confidence for the pump link, low for the idle figure.
-- **The 5 s rhythm in the logs is the ESP32's own poll.** The ESP32 checks every second; if the last `$G0` is 5 s old (or older) and it has not asked in the last 5 s, it sends `$G0,0`. The reply resets the timer. Averaged over the window that is about 300 polls an hour (one per 12 s); on a quiet idle spa it is one about every 6 s (e.g. 09:40:02.154 and 09:40:08.159, each answered about 0.2 s later). It never polls while Enable Hot Tub Control is off; in Learning Mode only the Learning Mode polls run. (The Status Polling switch was removed 2026-12-15: polling is always on.)
-- **The "25-30 min waves" seen on Dec 3 and 4 were probably periods when the pump ran.** Not verified.
-
-What the ESP32 sends (the full list, firmware `esphome-neo-core.yaml`):
-
-| What | When |
-|---|---|
-| `$G0,0` | after 5 s without a status frame; and once every 60 s whatever else arrived; and after every command (see below) |
-| `$G7,0` | every 60 s |
-| `$G2,0` | every 5 min, and after a clock set |
-| `$A4` reads, 0x3C-0x8B (8 reads) | 15 s after start-up and every 10 min |
-| Read-back of a write | about 1 s after every write, see below |
-
-**Always read after a write.** Every write frame the ESP32 sends (setpoint `$S3`, units `$S1`, heat mode `$S4`, filter cycle `$S5`/`$T9`, clock `$S6`, Serenity/timeouts `$T7`/`$T3`, register writes `$A9`, keys `$A0`) is followed by a read of what it changed: a `$A4` read of the register block (setpoint, units: also `$G7`; clock: `$G2`; keys: `$G0`). Register writes are compared with what was written: the log shows `Change confirmed: Setpoint = 100 F (register 0x5E)` at INFO, or `Change NOT confirmed: <setting> expected ..., spa has ...` at WARN (also if no read-back arrived within 15 s). `$T9` is read back but not compared (day-mask format not settled). Reads only count if they were sent after the write. This does not rely on the `$A7` announcement.
+### Frame format
 
 ```
+$<type>,<Field1>,<Field2>,<Field3>,etc...,!,AA,55<CR>
+```
+
+Commands and responses are ASCII text. Commas are real bytes (0x2C). `$` starts a frame, `<CR>` (0x0D) ends it. No `\n`, no preamble.
+
+Field 0 is a message type, referred to as `<type>`. It's a dollar sign followed by a capital letter followed by a number. Example: `$G0` or `$A7`
+
+Field 1 is *usually* `0` on status, reads and simple commands, and *usually* `1` on settings writes but I found some exceptions. It's root use is unknown. 
+
+A variable number of fields follow (F1, F2, F3, etc), which is dependent on the message type and purpose
+
+`!,AA,55` is a fixed trailer on every frame. **No checksum is used**. This trailer is omitted from command documentation for brevity, but every message sent or received requires it.
+
+Fields are numbered from F0 (the type token: i.e. `$G0`), F1, F2, F3, etc. The firmware, Learning Mode and the `*_status_field` substitutions use these numbers, so you may see them in the code.
+
+**Encodings differ per message, the biggest gotcha:**
+	Some fields are Hex, some are Decimal, some are BCD. This is explained in each message type.
+
+```
+Examples:
+	$A0,0,07,!,AA,55
+	$G0,0,00,01,80,90,62,00,!,AA,55
+	$S5,1,F2,T,18,45,D,01,30,!,AA,55
+```
+
+Raw bytes of a real frame, `$A0,0,07,!,AA,55\r`:
+
+```
+24 41 30 2C 30 2C 30 37 2C 21 2C 41 41 2C 35 35 0D
+$  A  0  ,  0  ,  0  7  ,  !  ,  A  A  ,  5  5  CR
+```
+
+### Controller Broadcasts (Controller to ESP)
+
+#### `$G0` Status Update 
+
+```
+$G0,<F1>,<F2>,<F3>,<F4>,<F5>,<F6>,<F7>,!,AA,55
+a.k.a.
 $G0,0,<mode>,<pumps>,<acc>,<heat>,<temp>,<filter>,!,AA,55
 ```
+
+| Field | Name       | Format   | Description                                                  |
+| ----- | ---------- | -------- | ------------------------------------------------------------ |
+| 1     | n/a        | constant | Always `0`                                                   |
+| 2     | `<mode>`   | bitmap   | Priming and Serenity, see below                              |
+| 3     | `<pumps>`  | bitmap   | Jet 1 low/high, see below                                    |
+| 4     | `<acc>`    | bitmap   | Light and ozone, see below                                   |
+| 5     | `<heat>`   | bitmap   | Heater, at-temperature and Jet 2, see below                  |
+| 6     | `<temp>`   | hex      | Water temperature. °F directly; in °C mode °C × 2 (`4B` = 37.5 °C), see Set Temp |
+| 7     | `<filter>` | bitmap   | Which filter cycle is running, below                         |
+
+**When sent:** 
+
+- Every 1-3s while the recirculation pump runs
+- Almost never when idle
+- Right after any command
+- In reply to a `$G0,0` Request. 
+
+The ESP32 listens and updates it's internal variable and HA entities whenever this is received
+
+To avoid stale HA entities, if 5 seconds elapse without one it sends a `$G0,0` which is a request for status. The controller will reply with a `$G0`
+
 Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heating, 98 °F, no filter cycle.
 
-Fields are numbered from the type token: `$G0` is `<type>` (field 0), the constant `0` is Field1, and the named fields follow. The firmware, Learning Mode and the `*_status_field` substitutions use these numbers.
+The diagrams below follow the usual datasheet layout.  Access R means the controller sets the bit and we only read it. Reset is the value in the first `$G0` after power-up (`$G0,0,01,00,40,10,64,00`).
 
-| Field | Name | Format | Description |
-|---|---|---|---|
-| 0 | `<type>` | text | `$G0` |
-| 1 | Field1 | constant | Always `0` |
-| 2 | `<mode>` | bitmap | Priming and Serenity, below |
-| 3 | `<pumps>` | bitmap | Jet 1 low/high, below |
-| 4 | `<acc>` | bitmap | Light and ozone, below |
-| 5 | `<heat>` | bitmap | Heater, at-temperature and Jet 2, below |
-| 6 | `<temp>` | hex | Water temperature. °F directly; in °C mode °C × 2 (`4B` = 37.5 °C), see Set Temp |
-| 7 | `<filter>` | bitmap | Which filter cycle is running, below |
+##### **`Field1: "0"`**
 
-The diagrams below follow the usual datasheet layout. Bit 7 is on the left. Mask is the value of that bit (or bit range) in the byte, e.g. bit 0 = 0x01, bit 2 = 0x04, bit 7 = 0x80. Access R means the controller sets the bit and we only read it. Reset is the value in the first `$G0` after power-up (`$G0,0,01,00,40,10,64,00`).
+Always `0`
 
-##### `<mode>`
+##### **`Field2: <mode>`**
 
 ![G0 mode bit diagram](img/g0-mode.svg)
 
@@ -197,47 +185,59 @@ The diagrams below follow the usual datasheet layout. Bit 7 is on the left. Mask
 | 0x02 | 1 | OVHT | R | 0 | **Heater Overheat (probable).** Seen set once, as mode `03` (with PRIME) on 2026-12-12 from the 14:13 power-up until the next power cycle: the panel showed "Heater Overheat, press RETURN to exit" (RETURN did nothing), the circulation pump never started, the heater ran at full power for 8 s and tripped off, and keys from HA changed nothing. Cleared by a power cycle (2026-12-13 09:34; the next priming ended normally). Probable, not confirmed: it is the only `$G0` bit that differed in that state. The firmware's "Heater Overheat (Probable)" binary sensor is `v & 0x02`. |
 | 0x01 | 0 | PRIME | R | 1 | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
 
-Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, Heater Overheat (probable) (seen 2026-12-12 16:30:32 and 16:30:38, in a spa that was not heating, ignoring keys, and showing "Heater Overheat" on the panel). The firmware tests the bits (`v & 0x01` for priming, `(v & 0x50) == 0x50` for Serenity, `v & 0x02` for Heater Overheat), not the whole byte, so extra bits do not hide them. See [incident-2026-12-12-register-alert.md](incident-2026-12-12-register-alert.md).
+Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, Heater Overheat (probable) (seen 2026-12-12 16:30:32 and 16:30:38, in a spa that was not heating, ignoring keys, and showing "Heater Overheat" on the panel). The firmware tests the bits (`v & 0x01` for priming, `(v & 0x50) == 0x50` for Serenity, `v & 0x02` for Heater Overheat), not the whole byte, so extra bits do not hide them. 
 
-##### `<pumps>`
+##### `Field3: <pumps>`
 
 ![G0 pumps bit diagram](img/g0-pumps.svg)
 
 | Mask | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|---|
 | 0xF8 | 7‑3 | Unknown | R | 0 | Never seen set. |
-| 0x04 | 2 | P2 | R | 0 | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "3"` and `pump2_status_bitmask: "0x04"` to use it. |
-| 0x02 | 1 | J1H | R | 0 | Jet 1 running at high speed (jets). |
-| 0x01 | 0 | J1L | R | 0 | Jet 1 running at low speed (Recirculation Active). The spa starts it by itself. |
+| 0x04 | 2 | PUMP2 | R | 0 | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "3"` and `pump2_status_bitmask: "0x04"` to use it. |
+| 0x02 | 1 | JET1_HIGH | R | 0 | Jet 1 running at high speed (jets). |
+| 0x01 | 0 | JET1_LOW | R | 0 | Jet 1 running at low speed (Recirculation Active). The spa controls this by itself. |
 
-Values seen: `00` = Jet 1 off, `01` = Jet 1 low, `02` = Jet 1 high.
 
-##### `<acc>`
+
+##### `Field4: <acc>`
 
 ![G0 acc bit diagram](img/g0-acc.svg)
 
 | Mask | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|---|
-| 0x80 | 7 | LIGHT | R | 0 | Light on. |
-| 0x40 | 6 | OZONE | R | 1 | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor). |
+| 0x80 | 7 | LIGHT | R | 0 | Light on |
+| 0x40 | 6 | OZONE | R | 1 | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor) |
 | 0x3F | 5‑0 | Unknown | R | 0 | Never seen set. |
 
-##### `<heat>`
+##### `Field5: <heat>`
 
 ![G0 heat bit diagram](img/g0-heat.svg)
 
 | Mask | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|---|
-| 0x80 | 7 | HEAT | R | 0 | **Heater on, start-up stage (110 V).** Panel: heater icon with one bar. Every heating run in the logs (Nov 30 to Dec 4) begins with this bit; see `<filter>` bit 7. Confirmed 2026-12-04: one bar on the panel at 13:58:34, 110 V measured across the heater. |
-| 0x40 | 6 | AT_TEMP | R | 0 | Water at or above the setpoint. |
+| 0x80 | 7 | HEAT_LOW | R | 0 | Heater on at low power (110V, one element active, one bar on the panel) |
+| 0x40 | 6 | AT_TEMP | R | 0 | Water is at or above the setpoint. |
 | 0x20 | 5 | Unknown | R | 0 | Never seen set. |
 | 0x10 | 4 | Unknown | R | 1 | Always set so far. |
 | 0x0E | 3‑1 | Unknown | R | 0 | Never seen set. |
-| 0x01 | 0 | P2 | R | 0 | Option output on, which runs pump 2 (shown as Jet 2 in HA) on this tub. |
+| 0x01 | 0 | OPTION | R | 0 | Option output on (on some spas this is actually pump 2) |
 
 Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Jet 2 on.
 
-##### `<filter>`
+
+
+##### **`Field6: <temp>`**
+
+One byte, hex, in the current units.
+
+For **Fahrenheit**: In °F it stores whole degrees directly. 102°F = 66 (hex), 95°F = 5F (hex) 
+
+For **Celsius**: The register holds one whole number (0-255). In °C the panel works in half degrees (Ex: 38.5, 39.0, 39.5), which a whole number can't hold, so the spa stores °C *doubled*. Ex: 39.0°C is stored as 39.0 x 2 = 78, which is `4E` in hex, 38.5°C is stored as 38.5 x 2 = 77, which is `4D` in hex.
+
+
+
+##### `Field 7: <filter>`
 
 ![G0 filter bit diagram](img/g0-filter.svg)
 
@@ -245,11 +245,11 @@ Field7 of `$G0`. Bits 0-5 say what is running; bits 6 and 7 belong to the heater
 
 | Mask | Bit | Name | Status | Description |
 |---|---|---|---|---|
-| 0x80 | 7 | HEAT2 | Confirmed | Heater on at full power (220 V, three bars on the panel). |
+| 0x80 | 7 | HEAT_HIGH | Confirmed | Heater on at full power (220 V, both elements active, three bars on the panel).<br />  (Why is this in the "filter" field?) |
 | 0x40 | 6 | Unknown | Seen | On for up to about 40 s while the heater steps up from start-up to full power. Meaning unknown. |
 | 0x20 | 5 | FC4 | Confirmed | Filter cycle 4 running. |
 | 0x10 | 4 | FC3 | Confirmed | Filter cycle 3 running. |
-| 0x08 | 3 | EI | Seen | **Energy Interval** run: the spa's short temperature check with Jet 1 low (1.3). |
+| 0x08 | 3 | Energy Interval | Seen | **Energy Interval** is active. The spa's short temperature check with Jet 1 low |
 | 0x04 | 2 | Unknown | Unknown | Never seen set. |
 | 0x02 | 1 | FC2 | Confirmed | Filter cycle 2 running. |
 | 0x01 | 0 | FC1 | Confirmed | Filter cycle 1 running. |
@@ -258,13 +258,11 @@ Examples: `00` = nothing running, `08` = Energy Interval run, `01` = filter cycl
 
 **Heater.** The heater has two stages, never on together: start-up (110 V) is `<heat>` bit 7 (field 5), and full power is `<filter>` bit 7 (field 7). After about 4.5 min of heating the first clears and the second comes on. Both clear when heating stops.
 
-**Firmware.** Bit 3 is the "Energy Interval Run" sensor. Bits 0, 1, 4 and 5 give "Active Filter Cycle" (if more than one were set, the lowest cycle number is shown). Bit 7 counts as heating. Bits 0-6 are logged at INFO as `RX: Filter field bits <old> -> <new>` when they change. Learning Mode ignores this whole field (`learn_ignore_masks`).
+**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `RX: Unknown status bits: $G0 field <n> = <byte>, undocumented bits <mask> set (new: <mask>)` at WARN the first time per field and ESP32 run. 
 
-**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `RX: Unknown status bits: $G0 field <n> = <byte>, undocumented bits <mask> set (new: <mask>)` at WARN the first time per field and ESP32 run. Known-bit masks: mode `53` (bit 1 is Heater Overheat and has its own sensor), pumps `03`, acc `C0`, heat `D1`, filter `FB`. When a new bit shows up, document it here and add it to the mask.
+#### `$G2` Clock
 
-#### `$G2` clock
-
-**When:** not on a timer. Once at boot, right after every Set Date/Time, and in reply to `$G2,0`. It looked like a once-a-minute broadcast only because the WiFi module polls it while the app is open. With no WiFi module, none arrived for over an hour (Dec 3). The ESP32 polls it every 5 minutes.
+**When:** Once at boot, right after every Set Date/Time, and in reply to `$G2,0`. The ESP32 polls it every 5 minutes.
 
 ```
 $G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>,!,AA,55     (decimal)
@@ -273,25 +271,25 @@ Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 
 | Field | Name | Format | Description |
 |---|---|---|---|
-| 0 | `<type>` | text | `$G2` |
-| 1 | Field1 | constant | Always `0` |
-| 2 | `<yy>` | decimal | Year, 2 digits (`26` = 2026). |
-| 3 | `<mm>` | decimal | Month, 01-12. |
-| 4 | `<dd>` | decimal | Day, 01-31. |
-| 5 | `<dow>` | decimal | Day of week: Monday = 00 ... Sunday = 06. **`09` = clock not set since power-up** (once thought to be a constant; it isn't). |
-| 6 | `<hh>` | decimal | Hour, 00-23. |
-| 7 | `<mm>` | decimal | Minute. |
-| 8 | `<ss>` | decimal | Second. |
+| 1 | n/a | constant | Always `0` |
+| 2 | `<yy>` | decimal | Year, 2 digits (`26` = 2026) |
+| 3 | `<mm>` | decimal | Month, 01-12 |
+| 4 | `<dd>` | decimal | Day, 01-31 |
+| 5 | `<dow>` | decimal | Day of week: Monday = 00 ... Sunday = 06. **`09` = clock not set since power-up** <br />(once thought to be a constant; it isn't. It's more like a flag to indicate "Clock is not set") |
+| 6 | `<hh>` | decimal | Hour, 00-23 |
+| 7 | `<mm>` | decimal | Minute |
+| 8 | `<ss>` | decimal | Second |
 
-#### `$G1` identity
+#### `$G1` Identity
 
 **When:** once at boot, right after the first `$G2`.
 
 `$G1,0,02,C0,51,!,AA,55` (current board; the old board sent `06,C0,80`). Fields unknown.
 
-#### `$A7` register announcements and boot dump
+#### `$A7` Register announcement (and boot dump)
 
 **When:** two cases.
+
 1. **Boot dump:** once at boot, seven frames covering registers 0x00-0xB3 (with gaps, see 3.5).
 2. **Announcement:** whenever a setting changes, whoever changed it (our command, the app, or the panel). The controller announces the new value of each changed register so the panel and WiFi module can update their copies. A **single-register announcement** is one register (count `01`), e.g. after a setpoint or heat-mode change. Schedule changes are announced as 4- or 5-register frames. `$A7,0,01,95,00` also repeats during pairing and while someone is using the panel menus (meaning unknown).
 
@@ -309,7 +307,7 @@ Fields: 0 `<type>` (`$A7`), 1 Field1 (always `0`), 2 `<count>`, 3 `<start reg>`,
 
 **`$A7` is the controller talking. Sending it is not a write:** our `$A7,0,01,5D,01` got the reply `$A7,0,01,5D,00` (the current value) and nothing changed. Use the Write Commands in section 3.3.
 
-#### `$H6` acknowledge
+#### `$H6` Acknowledge Setpoint
 
 **When:** about 120-200 ms after the controller announces a **new setpoint**. So far only after setpoint changes; not seen after heat mode, filter or units changes.
 
@@ -328,23 +326,28 @@ Fields: 0 `<type>` (`$A7`), 1 Field1 (always `0`), 2 `<count>`, 3 `<start reg>`,
 
 `$F2,0`: the boot probe (section 3.5). `$F1,0`: seen twice during pairing attempts on Nov 30, meaning unknown.
 
-### 3.2 Read Commands
+### GET Commands
 
-**The controller answers these on JP18, believing them to be coming from the WiFi app.** Replies come within about 40-220 ms. In the replies below, `<nn>` is one hex byte and `<..>` fields are described in the Returns column.
+- Sent by ESP32 to controller to read a setting
+- The controller answers these, believing them to be coming from the WiFi app. Replies come within about 40-220 ms. In the replies below, `<nn>` is one hex byte and `<..>` fields are described in the Returns column.
+- Settings with no `$Gn` read (Ex: 12/24 hr mode, no-heat time, silent time, timeouts, WiFi module flag) are read with generic register read `$A4`. Eight `$A4` reads cover every known register: `3C`, `46`, `50`, `5A`, `64`, `6E`, `78`, `82`. The full sweep is 19 reads (00 to B4, about 45 s).
 
-| Setting | Send | Expected reply | Returns |
+
+| Send Command | Setting | Expected reply | Returns |
 |---|---|---|---|
-| Live status | `$G0,0` | `$G0,0,<mode>,<pumps>,<acc>,<heat>,<temp>,<filter>` | Same layout and bit maps as the `$G0` broadcast (3.1). Confirmed (ESP32) 2026-12-03: `$G0,0,00,00,00,10,66,00` in ~200 ms. |
-| Date/Time | `$G2,0` | `$G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>` | Decimal. dow: Mon = 00 ... Sun = 06, **09 = clock not set** since power-up. |
-| Unknown | `$G3,0` | `$G3,0,<nn>` | Always `00` so far. |
-| Units | `$G5,0` | `$G5,0,<nn>` | `00` = °F, `01` = °C. Confirmed (app, 2026-12-03): `01` while in °C. |
-| Set Temp | `$G7,0` | `$G7,0,<nn>` | Setpoint in current units: °F whole degrees (`66` = 102 °F); °C × 2 (`4E` = 39.0 °C). |
-| Heat Mode | `$G8,0` | `$G8,0,<nn>` | `00` = Normal, `01` = Economy, `02` = Vacation. Confirmed (ESP32) 2026-12-03: all three modes read back correctly. |
-| Filter Cycles 1-2 | `$G9,0,1` | `$G9,0,F1,<hh>,<mm>,<dh>,<dm>,<days>,F2,<hh>,<mm>,<dh>,<dm>,<days>` | Per cycle: start hh mm, duration hh mm (BCD), day mask (3.4). |
-| Filter Cycles 3-4 | `$G9,0,2` | `$G9,0,F3,...,F4,...` | Same layout. |
-| Registers | `$A4,0,0A,<start>` | `$A4,0,<r0><r1>...<r9>` | 10 registers from `<start>`, 2 hex digits each; meanings in the register map (3.4). |
+| `$G0,0` | Get Status | `$G0,0,<mode>,<pumps>,<acc>,<heat>,<temp>,<filter>` | See **$G0 Status Update** above |
+| `$G2,0` | Get Clock | `$G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>` | Decimal. DOW: Mon = 00, Sun = 06<br />**09 = clock not set** |
+| `$G3,0` | Unknown | `$G3,0,<nn>` | Always `00` so far. |
+| `$G5,0` | Get Units | `$G5,0,<nn>` | `00` = °F, `01` = °C |
+| `$G7,0` | Get Temp | `$G7,0,<nn>` | Setpoint in current units: <br />°F whole degrees (`66` = 102 °F); °C × 2 (`4E` = 39.0 °C). |
+| `$G8,0` | Get Heat Mode | `$G8,0,<nn>` | `00` = Normal, `01` = Economy, `02` = Vacation |
+| `$G9,0,1` | Get Filter Cycles 1&2 | `$G9,0,F1,<hh>,<mm>,<dh>,<dm>,<days>,<br>F2,<hh>,<mm>,<dh>,<dm>,<days>` | Per cycle: start hh:mm, duration dh:dm (BCD)<br />Days: Sun `0x01`, Mon `0x02`, Tue `0x04`, Wed `0x08`, Thu `0x10`, Fri `0x20`, Sat `0x40`. Add them for multiple days, so Mon/Wed/Fri is `0x02 + 0x08 + 0x20 = 0x2A` . Every day is `0x7F`. Bit 7 not used. |
+|  |  |  |  |
+| `$G9,0,2` | Get Filter Cycles 3&4 | `$G9,0,F3,...,F4,...` | Same layout. |
+| `$A4,0,0A,<start>` | Get Register | `$A4,0,<r0><r1>...<r9>` | Returns 10 registers from `<start>`, 2 hex digits each; meanings in the *Register Map* |
 
 Examples:
+
 ```
 $G8,0,!,AA,55     -> $G8,0,01                                    Economy
 $G7,0,!,AA,55     -> $G7,0,66                                    setpoint 102 °F
@@ -354,11 +357,23 @@ $A4,0,0A,5A,!,AA,55 -> $A4,0,01000000657F08000200                registers 0x5A-
                                                                  0x5E setpoint 0x65 = 101 °F, 0x5F-0x63 filter cycle 1
 ```
 
-Settings with no `$G` read (12/24 hr mode, no-heat time, silent time, timeouts, WiFi module flag) are read with `$A4`. Eight `$A4` reads cover every known register: `3C`, `46`, `50`, `5A`, `64`, `6E`, `78`, `82`. The WiFi module's full sweep is 19 reads (00 to B4, about 45 s).
-
-### 3.3 Write Commands
+### SET Commands
 
 **The controller accepts these on JP18, believing them to be coming from the WiFi app.** They work during priming and with no WiFi module present. Every write is answered within about 60-300 ms, usually by an `$A7` announcement of the register(s) that changed (3.1), which doubles as the confirmation. If no reply comes, the command was not taken; resend once.
+
+**Always read after a write.** Every write frame the ESP32 sends (setpoint `$S3`, units `$S1`, heat mode `$S4`, filter cycle `$S5`/`$T9`, clock `$S6`, Serenity/timeouts `$T7`/`$T3`, register writes `$A9`, keys `$A0`) is followed by a read of what it changed: a `$A4` read of the register block (setpoint, units: also `$G7`; clock: `$G2`; keys: `$G0`). Register writes are compared with what was written: the log shows `Change confirmed: Setpoint = 100 F (register 0x5E)` at INFO, or `Change NOT confirmed: <setting> expected ..., spa has ...` at WARN (also if no read-back arrived within 15 s). `$T9` is read back but not compared (day-mask format not settled). Reads only count if they were sent after the write. This does not rely on the `$A7` announcement.
+
+#### Summary of periodic commands sent by ESP32 
+
+| What                             | When                                                         |
+| -------------------------------- | ------------------------------------------------------------ |
+| `$G0,0`                          | after 5 s without a status frame; and once every 60 s whatever else arrived; and after every command (see below) |
+| `$G7,0`                          | every 60 s                                                   |
+| `$G2,0`                          | every 5 min, and after a clock set                           |
+| `$A4` reads, 0x3C-0x8B (8 reads) | 15 s after start-up and every 10 min                         |
+| Read-back of a write             | about 1 s after every write, see below                       |
+
+
 
 #### Spa Controls: `$A0,0,<control>`
 
@@ -558,7 +573,7 @@ The app's "Reset" button sends `$I0,0,!,AA,55` (no data), repeated up to 3 times
 
 **Expected reply:** none seen. No `$A7`, and `$G0` didn't change (2026-12-03, during Serenity). In the app, most status icons (pump, O3, F1, F2, broom) lit for about 10 s and then went out, so it may be an app-side display test or an alert reset. Seen (app). Not used by the ESP32.
 
-### 3.4 Registers
+### Registers
 
 The controller keeps its settings in a table of one-byte registers, addressed 0x00-0xFF. The panel, the WiFi module and the ESP32 each keep a copy, and the controller keeps them up to date. Settings live here; live state (pumps, light, heater, water temperature) does not, it is only in `$G0`.
 
@@ -628,7 +643,7 @@ Rules learned the hard way:
 
 Registers that change in normal use: 0x43 (a counter), 0x46-0x49, 0x51-0x58, 0x5C-0x75 (settings, schedules, setpoint), 0x78-0x7C, 0x86 (lock), 0x87-0x8B, 0x95 and 0x96-0x98 (date). Everything else has been constant in every read so far, apart from 0x06, 0x07, 0x09 and 0x1A-0x1D during the 2026-12-04 lockup. The 2026-12-12 overheat state set the same 0x06/0x07/0x09/0x1A-0x1D signature as the 2026-12-04 lockup (read 2026-12-12 14:43 and 2026-12-13 06:00, back to normal at 2026-12-13 10:41 after a power cycle); see [incident-2026-12-12-register-alert.md](incident-2026-12-12-register-alert.md). A change in any of those "constant" registers is worth a closer look; a local daily check compares all 256 against a baseline for exactly that.
 
-#### Register map
+#### Register Map
 
 Values in the "Now" column are a full read on 2026-12-04, spa in °F, normal state.
 
@@ -714,7 +729,7 @@ Day mask (`<days>`), the first byte of each schedule (filter cycles, silent time
 | Mask | Bit | Name | Access | Reset | Description |
 |---|---|---|---|---|---|
 | 0x80 | 7 | Unknown | R/W | 0 | Never seen set. |
-| 0x7F | 6‑0 | D6-D0 | R/W | kept | One bit per day; 1 = the schedule runs that day. **D0 = Sunday, D1 = Monday, D2 = Tuesday, D3 = Wednesday, D4 = Thursday, D5 = Friday, D6 = Saturday.** Confirmed (app, 2026-12-03): Sunday only = `01`, Monday only = `02`, Saturday only = `40`, Mon/Wed/Fri = `2A`. Note the clock's day of week is different (Mon = 0). Kept through a power cycle. |
+| 0x7F | 6‑0 | D6-D0 | R/W | kept | One bit per day; 1 = the schedule runs that day. **D0 = Sunday, D1 = Monday, D2 = Tuesday, D3 = Wednesday, D4 = Thursday, D5 = Friday, D6 = Saturday.**  Sunday only = `01`, Monday only = `02`, Saturday only = `40`, Mon/Wed/Fri = `2A`. Note the clock's day of week is different (Mon = 0). Kept through a power cycle. |
 
 Values: `7F` = every day, `2A` = Mon/Wed/Fri, `01` = Sunday, `40` = Saturday.
 

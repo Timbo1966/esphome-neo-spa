@@ -82,8 +82,8 @@ These change something on the spa. They are the ones to put on a dashboard.
 | Hot Tub (climate)       | The set temperature (60-104 F), heating status and the heat mode as presets Normal / Economy / Vacation (same setting as Heat Mode). Picking a preset leaves the set temperature to the spa. The spa has no heater off, so choosing Off does nothing. The card shows "heating" while the heater bit is on and "idle" otherwise. |
 | Light (switch)          | Tub light on/off (the panel Light key toggles it). Shows unknown while the spa is not answering. |
 | Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. |
-| Jet 2 (switch)          | Second pump or Option output. The key is `pump2_panel_button` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `3` and `0x04`. Shows unknown while the spa is not answering. |
-| Serenity (switch)       | Starts Serenity mode for `serenity_minutes` (default 30): quiet mode with recirculation, the heater and Jet 2 off; the light is not affected. It ends by itself or at the panel. |
+| Jet 2 (switch)          | Second pump or "Option" output. The key is `pump2_panel_button` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `3` and `0x04`. Shows unknown while the spa is not answering. |
+| Serenity (switch)       | Starts Serenity mode for `serenity_minutes` (default 30): quiet mode with recirculation, the heater and jets off; the light is not affected. It ends by itself or at the panel. |
 | Heat Mode (select)      | Normal, Economy (the spa checks the water temperature less often) or Vacation (setpoint 60 F). See Heat modes below. |
 | Rotate Display (switch) | Turns the panel display 180 degrees.                         |
 
@@ -91,17 +91,17 @@ These change something on the spa. They are the ones to put on a dashboard.
 
 Set with the **Hot Tub** preset or the **Heat Mode** select (the same setting, also on the spa's panel). Switching modes does not change your set temperature.
 
-| Mode     | What the spa does                                            | Panel shows  | Bus command |
-| -------- | ------------------------------------------------------------ | ------------ | ----------- |
-| Normal   | The panel's **Standard** mode, "for most users" (per manual): polls the water temperature every Energy Interval and heats to your set temperature. | (unverified) | `$S4,0,00`  |
-| Economy  | The panel's **Energy Saving** mode: polls the water temperature every other Energy Interval (per manual; not measured here). | "E" icon     | `$S4,0,01`  |
-| Vacation | Set temperature 60 F (per manual).                           | (unverified) | `$S4,0,02`  |
-| Notes:   |                                                              |              |             |
+| Mode     | What the spa does                                            |
+| -------- | ------------------------------------------------------------ |
+| Normal   | The panel's **Standard** mode, "for most users" (per manual): polls the water temperature every Energy Interval and heats to your set temperature. |
+| Economy  | The panel's **Energy Saving** mode: polls the water temperature every other Energy Interval (per manual; not measured here). |
+| Vacation | Set temperature 60 F (per manual).                           |
+| Notes:   |                                                              |
 
 - **Normal:** measured on the tested tub, with Energy Interval at 30 minutes it ran the pump every 30 minutes and heated when the water needed it. Filter cycles and Silent Time replace or stop these runs. The heater only works while a pump runs.
 - **Economy:** how far the water may drop between polls has not been measured. Filter cycles and Energy Interval behaviour in this mode are unverified.
 - **Vacation:** the card and the spa keep reporting your normal set temperature (seen on the tested tub), not the 60 F the manual says the spa holds. Filter cycles and Energy Interval behaviour in this mode are unverified. Allow time to reheat after switching back.
-- "Per manual" means the CalSpas manual LES746L (2021), Settings Screens (p.14).
+- "Per manual" means the CalSpas manual LES746L.
 - The climate entity's only real HVAC mode is **Heat**. **Off** is listed but does nothing, because the spa cannot turn its heater off.
   Home Assistant actions (not entities): `send_frame`, `write_registers`, `set_filter_cycle`, `set_no_heat_time` and `set_silent_time`.
 
@@ -220,11 +220,13 @@ The card above is one `custom:vertical-stack-in-card` with a photo background, t
 **You need (from HACS):** card-mod, Bubble Card (v3), vertical-stack-in-card and Mushroom (chips for the title). Put your own photo at `/config/www/hot-tub.jpg` (served as `/local/hot-tub.jpg`; keep it small, a few hundred KB).
 **Before you use it:** the entity ids assume the device is named "Hot Tub" (`switch.hot_tub_light`). If yours differ, replace the prefix. Replace `YOUR_DEVICE_ID` in the title with your device's id (open the device page and copy the last part of the URL), and change the title text "My Hot Tub" to your own. The status circles' hover texts, colours and sizes are card-mod CSS you can change in the same file. The last three cards are the alarm icon: a red pulsing circle for a Critical Hot Tub Alarm, an orange, slower-pulsing one for a Warning and a blue "i", slowest, for a Reminder, each hidden (taking no space) when Hot Tub Alarm is off; the hover text is the Hot Tub Alarms sensor and a tap opens your alarms page (change `/lovelace/alarms`).
 
-[Custom card YAML](docs/sample-card.yaml)
+[Download custom card YAML here](docs/sample-card.yaml)
 
 
 
 ## Pipe freeze protection
+
+*THIS IS STILL UNDER DEVELOPMENT*
 
 Optional. Put a temperature sensor on the spa's pipes, add it to Home Assistant, and set its entity id in your wrapper:
 
@@ -255,22 +257,13 @@ The entity id is built into the firmware, so changing it needs a compile and ins
 - Bus: 9600 baud, 8N1, ASCII frames.
 - ***The JP18 port is an inch from unshielded 60A 220V connections. Turn the breaker off before fiddling.***
 
-| Neo Controller Port (JP18) | RS-485 Module            | ESP32 Pin | Notes                                                        |
-| :------------------------- | :----------------------- | :-------- | :----------------------------------------------------------- |
-| Pin2: A                    | `A`                      | —         | RS-485 pair                                                  |
-| Pin3: B                    | `B`                      | —         | RS-485 pair                                                  |
-| Pin1: GND                  | `GND`                    | `GND`     | Common ground between the spa bus and the ESP32              |
-| —                          | `VCC`                    | `3V3`     | Power the MAX3485 from the ESP32's 3.3 V (not 5V or you will blow it) |
-| Pin4: 5V                   | —                        | `5V`      | Powers the ESP32 from the spa. Never connect USB at the same time |
-| —                          | `RO` (board label "TXD") | `GPIO6`   | UART RX                                                      |
-| —                          | `DI` (board label "RXD") | `GPIO7`   | UART TX                                                      |
-| —                          | `EN` (DE / RE)           | `GPIO5`   | Direction control, high while transmitting                   |
-
 ## Wiring
 
-### Connection to JP18
+### JP18 Connector
 
-JP18 takes a **4-pin female Molex SL connector**. It is sometimes sold as a "DuPont MX2.54", but DuPont connectors usually do not have the clip that holds it in place, so they can work loose. The four pins are (left to right in the pic below) GND, DataA, DataB, and 5V. Connect them wrong and it will blow the entire board. (Ask me how I know). The end that connects to the RS-485 adapters can vary. They are often Grove connectors. Mine is currently soldered. I have not found a ready-made cable with the right connector on both ends, so for now you make one: solder (or crimp) the wires and cover the joints with heat-shrink tubing. Parts the author found:
+## ![jp18](C:\Users\Tim\Downloads\jp18.png)
+
+JP18 takes a **4-pin female Molex SL connector**. It is sometimes sold as a "DuPont MX2.54", but DuPont connectors usually do not have the clip that holds it in place, so they can work loose. The four pins are Pin4:GND (Leftmost), Pin3:Data-A, Pin2:Data-B, and Pin1:+5v (Rightmost). Connect them wrong and it will blow the entire board. (Ask me how I know). The end that connects to the RS-485 adapters can vary. They are often Grove connectors. Mine is currently soldered. I have not found a ready-made cable with the right connector on both ends, so for now you make one: solder (or crimp) the wires and cover the joints with heat-shrink tubing. Parts the author found:
 
 [Molex part page](https://www.molex.com/en-us/products/part-detail/50579404)
 
@@ -282,18 +275,35 @@ JP18 takes a **4-pin female Molex SL connector**. It is sometimes sold as a "DuP
 
 Check the pin order against the board before connecting anything, and keep the breaker off while you do, as above.
 
-When connecting the cable to JP18 your fingers are an inch away from 220V AC @ 60A, so don't get lazy and leave the breaker on!
+> [!CAUTION]
+>
+> ***When connecting the cable to JP18 your fingers are an inch away from 220V AC @ 60A, so don't get lazy and leave the breaker on!***
 
-![The JP18 connector on the spa controller](docs/img/jp18.png)
-*The JP18 connector on the spa controller (WiFi port).*
+
 
 ### Wiring Diagram
 
-![wiring-diagram](L:\My Drive\_Rocky Mountain High, Hi Meadow Dr, Bailey\Cal Spa hot tub\wiring-diagram.png)
+![wiring-diagram](L:\My Drive\_Rocky Mountain High, Hi Meadow Dr, Bailey\Cal Spa hot tub\wiring-diagram.png) 
+
+
+
+| Neo Controller Port (JP18) | RS-485 Module            | ESP32 Pin | Notes                                                        |
+| :------------------------- | :----------------------- | :-------- | :----------------------------------------------------------- |
+| Pin3: A                    | `A`                      | —         | RS-485 pair                                                  |
+| Pin2: B                    | `B`                      | —         | RS-485 pair                                                  |
+| Pin4: GND                  | `GND`                    | `GND`     | Common ground between the spa bus and the ESP32              |
+| —                          | `VCC`                    | `3V3`     | Power the MAX3485 from the ESP32's 3.3 V (not 5V or you will blow it) |
+| Pin1: 5V                   | —                        | `5V`      | Powers the ESP32 from the spa. Never connect USB at the same time |
+| —                          | `RO` (board label "TXD") | `GPIO6`   | UART RX                                                      |
+| —                          | `DI` (board label "RXD") | `GPIO7`   | UART TX                                                      |
+| —                          | `EN` (DE / RE)           | `GPIO5`   | Direction control, high while transmitting                   |
+
+
 
 ## Files in this repository
 
-- *THIS SECTION NEEDS REVIEW*
+*THIS SECTION NEEDS REVIEW*
+
 - `pipe_freeze.yaml` (and the empty `pipe_freeze_off.yaml`): optional pipe freeze protection.
 - `esphome-neo-core.yaml`: the firmware (UART, parser, commands, Home Assistant entities, polling). The settings block at the top holds every tunable.
 - `esphome-neo-spa.yaml.sample`: a commented wrapper you copy and edit (see Installation).
@@ -308,9 +318,7 @@ When connecting the cable to JP18 your fingers are an inch away from 220V AC @ 6
 
 You don't have to clone the repository. A wrapper can pull the firmware straight from GitHub. 
 
-Using ESPhome for Windows or the HA app, create a new device with an empty configuration and paste the code below. Make changes to suit your environment.
-
-
+Using ESPhome for Windows or the HA app, create a new device with an empty configuration and paste the code from esphome-neo-spa.yaml.sample. Here is an example below. Be sure to use the sample file because contents may will change over time and docs may lag behind.
 
 Or from a terminal, create hot-tub.yaml in the ESPhome config directory and paste the code into it.  There is also a sample file  `esphome-neo-spa.yaml.sample` in the repo that you can modify to suit your environment. It is a complete, commented wrapper with both the remote and the local-clone variants and every line you must change marked. 
 
@@ -318,61 +326,101 @@ Or from a terminal, create hot-tub.yaml in the ESPhome config directory and past
 - The first flash is by USB. After that, Wi-Fi flashing (OTA) works.
 
 ```yaml
+# esphome-neo-spa.yaml.sample - a starting point for YOUR device file (the "wrapper").
+#
+# Copy this to your ESPHome config folder under your own name (for example my-hot-tub.yaml) and change every
+# line marked  <-- CHANGE.  The wrapper holds only what is specific to your install: names, secrets, WiFi.
+# All the firmware lives in esphome-neo-core.yaml, which the "packages:" section below pulls in.
+# Secrets: every secret below is a "!secret name". Put the real values in your own "secrets.yaml" in the ESPHome config dir
+
 substitutions:
-  name: neo-hot-tub
-  friendly_name: Hot Tub
+  name: neo-hot-tub            # <-- CHANGE: device name on your network (lowercase, dashes, no spaces)
+  friendly_name: Hot Tub       # <-- CHANGE: prefix of the entity names in Home Assistant
+                               # It can be changed later from the "Log Level" select and is remembered.
+  
+  # ---- ESP32 to RS485 pins ----
+  # Enter the pins you used on your ESP32 to connect to the RS-485 adapter
+  rs485_tx: GPIO7
+  rs485_rx: GPIO6
+  rs485_en: GPIO5          # board EN (DE + /RE tied): high = transmit
+
+  # ---- logging ----
+  log_level: INFO          # level at the first boot after a flash: ERROR, WARN, INFO or DEBUG (after that the Log Level select is remembered)
+
+  # ---- climate limits (degF) ----
+  temp_min:  "60"
+  temp_max:  "104"         # the panel enforces 104
+  temp_step: "1"
+
+  # ---- Pumps (shown as "Jet 1" and "Jet 2" in HA). To find these values for another spa, see docs/neo-protocol.md, "Finding your spa's keys and status bits" ----
+
+  # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
+  pump1_panel_button: "0x00"      # key code sent by panel that steps pump1
+  pump1_status_field: "3"         # $G0 status field that shows status of pump 1 (see docs/neo-protocol.md)
+  pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
+
+  # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Some tubs call it an "Option"
+  # If it's "Pump2" then the panel key is 0x01, the status field is 3, and the status bit is 0x04. 
+  # If it's "Option" then the panel key is 0x08, the status field is 5, and the status bit is 0x01.
+  pump2_panel_button: "0x08"      # key code sent by panel that toggeles pump2 
+  pump2_status_field: "5"         # $G0 status field that shows status of pump 2 
+  pump2_status_bitmask: "0x01"    # bits of that field that mean on 
+
+  # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
+  # pipe_temp_sensor: "sensor.spa_pipe_temperature"
+
+  #############################################################################################
+  # Any other setting in the substitutions block at the top of esphome-neo-core.yaml can be overridden here
+  # the same way (pins, timings, thresholds, the pump 2 key and status bit).
+  #############################################################################################
+
 packages:
-  waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # pulls code straight from Github
+  # Option 1 - Loaded from github
+  waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # @main = newest; use a tag such as v1.0 to pin a version
+  # Option 2 - Installed locally
+  # waterway_neo: !include esphome-neo-spa/esphome-neo-core.yaml
+
 api:
   encryption:
-    key: !secret hot_tub_api_key
+    key: !secret hot_tub_api_key       # <-- CHANGE: name of the secret holding your API key
+                                       #     (create one with: esphome wizard, or any 32-byte base64 string)
+
 ota:
   - platform: esphome
-    encryption: {}           		# reuses the api key above
+    encryption: {}                     # over-the-air updates are encrypted with the same key as the api above
+                                       # (no separate OTA password needed). Older ESPHome versions need
+                                       # "password: !secret hot_tub_ota_password" here instead.
+
 wifi:
-  ssid: !secret wifi_ssid			# uses your predefined !secret tag. If you don't have them, replace with your local ssid
-  password: !secret wifi_password	# uses your predefined !secret tag. If you don't have them, replace with your local pw
-  ap: {}                     		# fallback hotspot if WiFi fails
-  # use_address: 192.168.1.50   	# use only if ESPHome can't find the board by name, HA in the cloud, another subnet, etc
+  ssid: !secret wifi_ssid              # <-- CHANGE: your WiFi name secret
+  password: !secret wifi_password      # <-- CHANGE: your WiFi password secret
+  ap:                                  # fallback hotspot if WiFi fails
+    ssid: "${friendly_name} Fallback"
+    password: !secret hot_tub_ap_password    # <-- CHANGE: name of the fallback hotspot password secret
+  # use_address: 192.168.1.50          # <-- only if ESPHome cannot find the board by name (another network,
+  #                                    #     a cloud server, some Docker setups): give the board a fixed
+  #                                    #     address on your router and put it here.
+
 captive_portal:
+
 ```
 
 ### Option 2 - Clone
 
 1. Clone the repo into your ESPHome configuration folder, so you have `<config>/esphome-neo-spa/`.
 
-2. Create your own device file in the config folder, e.g. `<config>/hot-tub.yaml`. It holds only what is specific to your install and pulls in the rest from `<config>/esphome-neo-spa/esphome-neo-core.yaml`
+2. Create your own device file in the config folder, e.g. `<config>/hot-tub.yaml`. It holds only what is specific to your install and pulls in the rest from `<config>/esphome-neo-spa/esphome-neo-core.yaml`.  Copy and paste from `esphome-neo-spa.yaml.sample` and modify to suit.
 
-3. Change substitutions as desired to suit your environment in both `<config>/hot-tub.yaml` and `<config>/esphome-neo-spa/esphome-neo-core.yaml`
-   pins (`rs485_tx`, `rs485_rx`, `rs485_en`), poll intervals, timeouts and thresholds, the pump 2 key and status bit, the temperature range, etc
-
+3. Change substitutions as desired to suit your environment in either `<config>/hot-tub.yaml` and `<config>/esphome-neo-spa/esphome-neo-core.yaml` such as pins (`rs485_tx`, `rs485_rx`, `rs485_en`), poll intervals, timeouts and thresholds, the pump 2 key and status bit, the temperature range, etc
+   
 4. Compile and flash.
-
-   ```yaml
-   substitutions:
-     name: neo-hot-tub          	# device name on your network
-     friendly_name: Hot Tub     	# prefix for the Home Assistant entities
-     log_level: INFO            	# DEBUG logs every raw frame
-   packages:
-     waterway_neo: !include esphome-neo-spa/esphome-neo-core.yaml
-   api:
-     encryption:
-       key: !secret hot_tub_api_key
-   ota:
-     - platform: esphome
-       encryption: {}           	# reuses the api key above
-   wifi:
-     ssid: !secret wifi_ssid
-     password: !secret wifi_password
-     ap: {}                     	# fallback hotspot if WiFi fails
-     # use_address: 192.168.1.50   # use only if ESPHome can't find the board by name, HA in the cloud, another subnet, etc
-   captive_portal:
-   ```
 
    
 
 
 ## Logging
+
+*THIS SECTION NEEDS REVIEW*
 
 The firmware has DEBUG compiled in and starts at the `log_level` you set (INFO by default).
 
@@ -387,6 +435,8 @@ The firmware has DEBUG compiled in and starts at the `log_level` you set (INFO b
   Change the level at run time with the **Log Level** select (under the device's configuration entities in Home Assistant); it is remembered across reboots (`log_level` is only the first-boot default). Logs are only streamed to whoever is watching (ESPHome dashboard, HA's device logs); Home Assistant does not store them.
 
 ## Current Progress
+
+*THIS SECTION NEEDS REVIEW*
 
 - ✅ Receive and decode all status frames and reverse-engineered all known top panel commands and WiFi app commands.
 - ✅ All top panel controls and settings confirmed working on Neo 1500 except Demo Mode, Service Mode and Special Temp.

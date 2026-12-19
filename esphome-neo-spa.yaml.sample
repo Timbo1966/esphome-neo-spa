@@ -8,7 +8,6 @@
 substitutions:
   name: neo-hot-tub            # <-- CHANGE: device name on your network (lowercase, dashes, no spaces)
   friendly_name: Hot Tub       # <-- CHANGE: prefix of the entity names in Home Assistant
-  log_level: INFO              # starting log level (ERROR / WARN / INFO / DEBUG); DEBUG logs every raw frame.
                                # It can be changed later from the "Log Level" select and is remembered.
   
   # ---- ESP32 to RS485 pins ----
@@ -25,38 +24,34 @@ substitutions:
   temp_max:  "104"         # the panel enforces 104
   temp_step: "1"
 
+  # ---- Pumps (shown as "Jet 1" and "Jet 2" in HA). To find these values for another spa, see docs/neo-protocol.md, "Finding your spa's keys and status bits" ----
+
+  # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
+  pump1_panel_button: "0x00"      # key code sent by panel that steps pump1
+  pump1_status_field: "3"         # $G0 status field that shows status of pump 1 (see docs/neo-protocol.md)
+  pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
+
+  # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Some tubs call it an "Option"
+  # If it's "Pump2" then the panel key is 0x01, the status field is 3, and the status bit is 0x04. 
+  # If it's "Option" then the panel key is 0x08, the status field is 5, and the status bit is 0x01.
+  pump2_panel_button: "0x08"      # key code sent by panel that toggeles pump2 
+  pump2_status_field: "5"         # $G0 status field that shows status of pump 2 
+  pump2_status_bitmask: "0x01"    # bits of that field that mean on 
+
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
   # pipe_temp_sensor: "sensor.spa_pipe_temperature"
 
   #############################################################################################
   # Any other setting in the substitutions block at the top of esphome-neo-core.yaml can be overridden here
-  # the same way (pins, timings, thresholds, the pump 2 key and status bit). Examples:
-  # pump2_panel_button: "0x08"    # panel key code that toggles pump 2 (0x08 = Option output, 0x01 = real second pump)
-  # pump2_status_field: "5"        # $G0 field that shows pump 2 (5 = <heat>, 3 = <pumps>)
-  # pump2_status_bitmask: "0x01"   # bits of that field that mean on (0x01 = Option output, 0x04 = real second pump)
+  # the same way (pins, timings, thresholds, the pump 2 key and status bit).
   #############################################################################################
 
-  # ---------------------------------------------------------------------------------------------------------
-  # Where the firmware comes from. Use ONE of the two options.
-  # ---------------------------------------------------------------------------------------------------------
-  # Option 1 (remote): ESPHome downloads the repository into <config>/.esphome/packages/ by itself.
-      # To control how often ESPHome re-checks GitHub for changes, use the long form instead of the line above:
-      # waterway_neo:
-      #   url: https://github.com/Timbo1966/esphome-neo-spa
-      #   files: [esphome-neo-core.yaml]
-      #   ref: main
-      #   refresh: 1d
-  # Option 2 (local): you cloned the repository to <config>/esphome-neo-spa/ . Comment out Option 1 and use:
-
 packages:
-  # Option 1
+   # Option 1 - Loaded from github
   waterway_neo: github://Timbo1966/esphome-neo-spa/esphome-neo-core.yaml@main   # @main = newest; use a tag such as v1.0 to pin a version
-  # Option 2
+  # Option 2 - Installed locally
   # waterway_neo: !include esphome-neo-spa/esphome-neo-core.yaml
 
-# ---------------------------------------------------------------------------------------------------------
-# Connection to Home Assistant, over the air updates and WiFi.
-# ---------------------------------------------------------------------------------------------------------
 api:
   encryption:
     key: !secret hot_tub_api_key       # <-- CHANGE: name of the secret holding your API key

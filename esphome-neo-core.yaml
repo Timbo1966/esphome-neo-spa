@@ -70,7 +70,6 @@ substitutions:
   # "PRETEND WRITE" and sends nothing. Do NOT fill this in until the real frame has been captured from the app or
   # the panel (the app's Reset is probably `$I0,0`, seen but never tested; unknown). A reset wipes ALL spa settings.
   factory_reset_command: 'UNCONFIRMED'
-
   factory_confirm_s: "30"             # Confirm Factory Reset switch turns itself off after this many seconds
 
   # ---- pipe freeze protection (see pipe_freeze.yaml) ----
@@ -91,17 +90,6 @@ substitutions:
 
   # ---- tub options ----
   serenity_minutes: "30"   # "Serenity" switch: 5-240 min (recirculation, heater and Jet 2 off)
-  # ---- Pumps (shown as "Jet 1" and "Jet 2" in HA). To find these values for another spa, see docs/neo-protocol.md, "Finding your spa's keys and status bits" ----
-  # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
-  pump1_panel_button: "0x00"      # panel key code that steps pump 1
-  pump1_status_field: "3"         # $G0 field that shows pump 1 (3 = <pumps>; field numbers: see docs/neo-protocol.md, 3.1)
-  pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
-  # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Tested Neo 1500: an "Option" output, key 0x08, status in
-  # <heat> = $G0 field 5, bit 0x01. A real second pump (reported by another owner): key 0x01, status in
-  # <pumps> = $G0 field 3, bit 0x04. Set the three pump2_ values in your wrapper to match your tub.
-  pump2_panel_button: "0x08"      # panel key code that toggles pump 2 (0x08 = Option output, 0x01 = real second pump)
-  pump2_status_field: "5"         # $G0 field that shows pump 2 (5 = <heat>, 3 = <pumps>; field numbers: see docs/neo-protocol.md, 3.1)
-  pump2_status_bitmask: "0x01"    # bits of that field that mean on (0x01 = Option output, 0x04 = real second pump)
 
 esphome:
   name: ${name}
