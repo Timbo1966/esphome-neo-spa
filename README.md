@@ -140,7 +140,7 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Heater (text)                                                | Off / Low (start-up, 110 V) / High (full power, 220 V; about 4.5 min after start-up). |
 | At Target Temperature                                        | On when the water has reached the setpoint.                  |
 | Recirculation Active                                         | Jet 1 on Low, run by the spa itself.                         |
-| Energy Interval Running                                        | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
+| Energy Interval Running                                      | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
 | Active Filter Cycle                                          | 0 = none running, 1-4 = the running filter cycle.            |
 | Priming                                                      | On while the spa primes after power-up.                      |
 | Ozone                                                        | On while the ozone output is on.                             |
@@ -153,6 +153,7 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Entity                            | What it shows                                                |
 | --------------------------------- | ------------------------------------------------------------ |
 | Bus Active                        | On while the spa answered within `bus_offline_s` (30 s). When off, the live values show unknown instead of going stale. |
+| Config Loaded                     | On once the settings registers have been read.               |
 | Last Command Acked                | On for `ack_ok_s` after the spa acknowledged a command.      |
 | Corrupt Frames / Unknown Messages | Counters of bad and unrecognised frames. Messages from the Waterway WiFi module are not counted; they log at DEBUG as "WiFi Module $nn message ignored". |
 | Last Spa Boot / Last ESP32 Boot   | When the spa and the ESP32 last restarted.                   |
@@ -171,7 +172,7 @@ The firmware only reports problems. It never sends a phone alert; Home Assistant
 | They update within 1 second of a change. Each alarm can be left out with its `alarm_include_*` setting (set to `"false"` in the settings block). |                                                              |
 | Alarm (problem sensor)                                       | Level                                                        |
 | ---                                                          | ---                                                          |
-| Heater Overheat                                   | Critical                                                     |
+| Heater Overheat                                              | Critical                                                     |
 | Heating Without Pump                                         | Critical                                                     |
 | Freeze Warning                                               | Critical                                                     |
 | High Water Temperature                                       | Critical                                                     |
@@ -216,7 +217,10 @@ features:
 
 ![The custom hot tub card](docs/img/custom-spa-card.png)
 The card above is one `custom:vertical-stack-in-card` with a photo background, the thermostat, a row of status circles on the right, a title, the controls in the bottom row (Light, Jet 1, Jet 2, Serenity and a Heat Mode select).
-**You need (from HACS):** card-mod, Bubble Card (v3), vertical-stack-in-card and Mushroom (chips for the title). Put your own photo at `/config/www/hot-tub.jpg` (served as `/local/hot-tub.jpg`; keep it small, a few hundred KB).
+**You need (from HACS/Marketplace):** card-mod, Bubble Card (v3), vertical-stack-in-card and Mushroom (chips for the title). 
+
+**To change the picture:** Put your own photo at `/config/www/hot-tub.jpg` (served as `/local/hot-tub.jpg`; keep it small, a few hundred KB). Or, use a different filename. Save it anywhere under `/config/www/`, and change the URL in the card-mod's style. Adding `?v=2` to the URL makes browsers fetch the new file. If the old picture lingers, clear the browser cache or hard-refresh.
+
 **Before you use it:** the entity ids assume the device is named "Hot Tub" (`switch.hot_tub_light`). If yours differ, replace the prefix. Replace `YOUR_DEVICE_ID` in the title with your device's id (open the device page and copy the last part of the URL), and change the title text "My Hot Tub" to your own. The status circles' hover texts, colours and sizes are card-mod CSS you can change in the same file. The last three cards are the alarm icon: a red pulsing circle for a Critical Hot Tub Alarm, an orange, slower-pulsing one for a Warning and a blue "i", slowest, for a Reminder, each hidden (taking no space) when Hot Tub Alarm is off; the hover text is the Hot Tub Alarms sensor and a tap opens your alarms page (change `/lovelace/alarms`).
 
 [Download custom card YAML here](docs/sample-card.yaml)
