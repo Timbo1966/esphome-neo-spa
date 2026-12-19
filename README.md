@@ -140,7 +140,7 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Heater (text)                                                | Off / Low (start-up, 110 V) / High (full power, 220 V; about 4.5 min after start-up). |
 | At Target Temperature                                        | On when the water has reached the setpoint.                  |
 | Recirculation Active                                         | Jet 1 on Low, run by the spa itself.                         |
-| Energy Interval Run                                          | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
+| Energy Interval Running                                        | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
 | Active Filter Cycle                                          | 0 = none running, 1-4 = the running filter cycle.            |
 | Priming                                                      | On while the spa primes after power-up.                      |
 | Ozone                                                        | On while the ozone output is on.                             |
@@ -153,7 +153,6 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Entity                            | What it shows                                                |
 | --------------------------------- | ------------------------------------------------------------ |
 | Bus Active                        | On while the spa answered within `bus_offline_s` (30 s). When off, the live values show unknown instead of going stale. |
-| Config Loaded                     | On once the settings registers have been read.               |
 | Last Command Acked                | On for `ack_ok_s` after the spa acknowledged a command.      |
 | Corrupt Frames / Unknown Messages | Counters of bad and unrecognised frames. Messages from the Waterway WiFi module are not counted; they log at DEBUG as "WiFi Module $nn message ignored". |
 | Last Spa Boot / Last ESP32 Boot   | When the spa and the ESP32 last restarted.                   |
@@ -172,7 +171,7 @@ The firmware only reports problems. It never sends a phone alert; Home Assistant
 | They update within 1 second of a change. Each alarm can be left out with its `alarm_include_*` setting (set to `"false"` in the settings block). |                                                              |
 | Alarm (problem sensor)                                       | Level                                                        |
 | ---                                                          | ---                                                          |
-| Heater Overheat (Probable)                                   | Critical                                                     |
+| Heater Overheat                                   | Critical                                                     |
 | Heating Without Pump                                         | Critical                                                     |
 | Freeze Warning                                               | Critical                                                     |
 | High Water Temperature                                       | Critical                                                     |

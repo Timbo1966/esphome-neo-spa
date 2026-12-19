@@ -16,7 +16,7 @@ on Dec 12-14; this section is the up-to-date picture and wins wherever they diff
 a power cycle (guest, Dec 13 09:34 MT). Same register signature as the Dec 4 panel lockup.
 
 **What we now use to detect it.**
-- Heater Overheat (Probable) binary sensor = `$G0` mode byte bit 0x02 (`03` while priming). This is the detector. It has not set since Dec 13.
+- Heater Overheat binary sensor = `$G0` mode byte bit 0x02 (`03` while priming). This is the detector. It has not set since Dec 13.
 - Register signature 0x06 / 0x07 / 0x09 / 0x1A-0x1D (identical on Dec 4 and Dec 12-13). Read daily by `captures/registers/regwatch.py`; not in the 10-minute settings read (owner, 2026-12-15).
 - Unknown Status Bits binary sensor flags any undocumented `$G0` bit for 60 s so new behaviour is learned.
 - Alert2 alarms on Home Assistant: `cabin_hot_tub_heater_overheat` (Critical, always notifies, reminders every 60 min), `cabin_hot_tub_unknown_status_bits` (Warning), `cabin_hot_tub_bus_offline` (Warning), `cabin_hot_tub_freeze_warning` (Critical).
@@ -452,7 +452,7 @@ What this shows:
 
 ## Firmware and docs changes made from this analysis (2026-12-13, not flashed)
 
-- New binary sensor "Heater Overheat (Probable)" (problem class) = `$G0` mode byte bit 0x02, independent of priming; WARN log when it sets, INFO when it clears. Needs a flash.
+- New binary sensor "Heater Overheat" (problem class) = `$G0` mode byte bit 0x02, independent of priming; WARN log when it sets, INFO when it clears. Needs a flash.
 - `neo-protocol.md`: mode bit 1 documented as OVHT (probable); 0x06, 0x07, 0x09 and 0x1A-0x1D documented as "unknown, but indicative of Heater Overheat".
 - New "Unknown Status Bits" binary sensor (learn mode): any undocumented `$G0` bit raises it for 60 s and is logged at WARN. See the `$G0` filter section of `neo-protocol.md`.
 - Home Assistant alert: one line to add to the `htf` list in `custom_templates/cabin_problems.jinja`; not applied.

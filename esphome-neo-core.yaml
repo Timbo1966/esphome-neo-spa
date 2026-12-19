@@ -48,7 +48,7 @@ substitutions:
   freeze_clear_f: "57"     # ... and off again at or above this (a little higher, so it does not flap)
   high_water_temp_f:      "106"    # High Water Temperature turns on when the water reads above this (degrees F); off again at 1 F below
   # ---- Hot Tub Alarm: which alarms count (true = included) ----
-  # Critical: Heater Overheat (Probable), Heating Without Pump, Freeze Warning, High Water Temperature.  Reminder (lowest): Filter Change Required.  Warning: the others.
+  # Critical: Heater Overheat, Heating Without Pump, Freeze Warning, High Water Temperature.  Reminder (lowest): Filter Change Required.  Warning: the others.
   alarm_include_heater_overheat: "true"
   alarm_include_heating_no_pump: "true"
   alarm_include_freeze:          "true"
@@ -577,6 +577,18 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
+  - id: load_total         # reads in the register load in progress (our own settings read, 8 reads)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: load_left          # reads of that load not yet answered or timed out, 0 = no load running
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: load_ok            # reads of that load that were answered
+    type: int
+    restore_value: no
+    initial_value: '0'
 
   - id: control_on         # master switch: when false the ESP32 never transmits (listen only)
     type: bool
@@ -630,6 +642,9 @@ script:
   # Pump 1 ("Jet 1"): go to a state (0 off, 1 low, 2 high). Presses the panel button ONE time, waits for the next status
   # frame to show the new state, and repeats until the target is reached (at most 4 presses; a log line says so if it
   # is not reached). Sometimes one press is enough, sometimes two or three.
+  # Target 0 (off) counts as reached as soon as pump 1 is no longer at High: while the heater runs (or in a filter cycle or
+  # Energy Interval run) the spa itself puts pump 1 back on Low, so Low can never become Off. Without this the script kept
+  # pressing (Low -> High -> Off -> Low ...) and finished on High (reported by a tester, 2026-12-18).
   # "restart" mode: a newer command replaces one still running.
   - id: pump1_goto
     mode: restart
@@ -645,8 +660,9 @@ script:
               if (!id(bus_ok) || !id(control_on)) return false;
               const int mask = ${pump1_status_bitmask};
               const int cur = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
-              // states in the cycle are 0..2 (off, low, high)
-              return cur >= 0 && cur <= 2 && cur != target && id(pump1_presses) < 4;
+              // states in the cycle are 0..2 (off, low, high); for target 0, leaving High is enough (see above)
+              const bool reached = (target == 0) ? (cur != 2) : (cur == target);
+              return cur >= 0 && cur <= 2 && !reached && id(pump1_presses) < 4;
           then:
             - lambda: |-
                 id(pump1_presses)++;
@@ -658,7 +674,7 @@ script:
           const int cur = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
           if (!id(bus_ok) || !id(control_on)) ESP_LOGW("spa", "Jet 1: not changing state (spa not answering or control off)");
           else if (cur < 0 || cur > 2) ESP_LOGW("spa", "Jet 1: unexpected state %d, nothing pressed", cur);
-          else if (cur != target) ESP_LOGW("spa", "Jet 1: target state %d not reached after %d presses (now %d)", target, id(pump1_presses), cur);
+          else if (!((target == 0) ? (cur != 2) : (cur == target))) ESP_LOGW("spa", "Jet 1: target state %d not reached after %d presses (now %d)", target, id(pump1_presses), cur);
   - id: factory_confirm_timeout   # turns Confirm Factory Reset off again after factory_confirm_s
     mode: restart
     then:
@@ -1018,6 +1034,8 @@ interval:
             }
             for (int i = 0; i < n; i++)
               id(read_queue).push_back(std::string("\044A4,0,0A,") + starts[i] + ",!,AA,55");
+            id(load_total) = n; id(load_left) = n; id(load_ok) = 0;
+            ESP_LOGI("spa", "Starting register load (%d reads)", n);
             return true;
           };
           uint32_t now = millis();
@@ -1040,12 +1058,15 @@ interval:
           uint32_t now = millis();
           if (!id(control_on) || id(learn_on)) {
             id(read_queue).clear();
+            id(load_left) = 0;   // a load in progress is abandoned
             id(a4_start) = -1;
             return;
           }
           if (id(a4_start) >= 0) {
             if (now - id(a4_req_ms) < ${read_timeout_ms}UL) return;   // still waiting
             id(a4_timeouts)++;
+            if (!id(a4_ext) && id(load_left) > 0 && --id(load_left) == 0)
+              ESP_LOGI("spa", "Completed register load: %d of %d reads answered", id(load_ok), id(load_total));
             static uint32_t last_warn = 0;
             if (last_warn == 0 || now - last_warn >= ${warn_ratelimit_s} * 1000UL) {
               last_warn = now;
@@ -1179,7 +1200,7 @@ interval:
                       {
                         // bit 1 (0x02) = Heater Overheat (probable): mode 03 while the panel showed
                         // "Heater Overheat" on 2026-12-12; cleared by a power cycle. See the
-                        // "Heater Overheat (Probable)" binary sensor and docs/neo-protocol.md.
+                        // "Heater Overheat" binary sensor and docs/neo-protocol.md.
                         static int last_oh = -1;
                         const int oh = (v & 0x02) ? 1 : 0;
                         if (oh != last_oh) {
@@ -1311,6 +1332,11 @@ interval:
                     // the reply to the outstanding read (A4,0,<registers>): decode it like an A7
                     id(a4_replies)++;
                     a4_reply = true;
+                    if (!id(a4_ext) && id(load_left) > 0) {
+                      id(load_ok)++;
+                      if (--id(load_left) == 0)
+                        ESP_LOGI("spa", "Completed register load: %d of %d reads answered", id(load_ok), id(load_total));
+                    }
                     if (id(a4_replies) == 1)
                       ESP_LOGI("spa", "Register read answered: settings now come from \044A4 reads");
                     // reads asked for from HA (send_frame) are logged at INFO for tools reading
@@ -2657,7 +2683,7 @@ binary_sensor:
     lambda: if (!id(bus_ok)) return {}; return id(pump_recirc);
 
   - platform: template
-    name: "Energy Interval Run"   # the spa's own 60 s Jet 1 low temperature check, every Energy Interval (4 h now; $G0 <filter> bit 3). Was "Mandatory Recirculation".
+    name: "Energy Interval Running"   # the spa's own 60 s Jet 1 low temperature check, every Energy Interval (4 h now; $G0 <filter> bit 3). Was "Mandatory Recirculation".
     id: bs_mand_recirc
     lambda: if (!id(bus_ok)) return {}; return id(mand_recirc);
 
@@ -2678,7 +2704,7 @@ binary_sensor:
       return id(unk_bits_ms) != 0 && millis() - id(unk_bits_ms) < ${unknown_bits_s} * 1000UL;
 
   - platform: template
-    name: "Heater Overheat (Probable)"   # <mode> bit 0x02 of $G0 (Dec 12: mode 03, panel showed "Heater Overheat, press RETURN"; cleared by a power cycle)
+    name: "Heater Overheat"   # <mode> bit 0x02 of $G0 (Dec 12: mode 03, panel showed "Heater Overheat, press RETURN"; cleared by a power cycle)
     id: bs_heater_overheat
     device_class: problem
     lambda: if (!id(bus_ok)) return {}; return (id(f2_raw) & 0x02) != 0;
@@ -2822,11 +2848,6 @@ binary_sensor:
     device_class: connectivity
     entity_category: diagnostic
     lambda: return id(bus_ok);
-
-  - platform: template
-    name: "Config Loaded"
-    entity_category: diagnostic
-    lambda: return id(regs_valid);
 
   - platform: template
     name: "Last Command Acked"
