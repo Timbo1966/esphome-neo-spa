@@ -214,7 +214,7 @@ features:
 
 ### My custom card
 
-![The custom hot tub card](docs/img/custom-spa-card.png)
+![The custom hot tub card](docs/img/custom-spa-card.png) 
 The card above is one `custom:vertical-stack-in-card` with a photo background, the thermostat, a row of status circles on the right, a title, the controls in the bottom row (Light, Jet 1, Jet 2, Serenity and a Heat Mode select).
 **You need (from HACS/Marketplace):** card-mod, Bubble Card (v3), vertical-stack-in-card and Mushroom (chips for the title). 
 
@@ -228,32 +228,21 @@ The card above is one `custom:vertical-stack-in-card` with a photo background, t
 
 ## Hardware
 
-- **Spa Controller:** Waterway Neo 1500/2100, connected to WiFi port JP18
-- **ESP Microcontroller:** M5Stack AtomS3 Lite (ESP32-S3), however most any ESP device should suffice.
-- **Transceiver:** MAX3485 RS-485 board with an EN (DE + /RE) pin, 3.3 V, however other RS-485 devices may work
-- The author tried multiple RS-485 adapters (M5 U094 and M5Stack RS485-ISO) that use auto-direction TX/RX control and neither worked. RX worked but it would not TX. Finally a MAX3485 chip with a driver-enable pin "EN" wired to an ESP32 GPIO was used, and everything worked. 
-- At one point during testing, it was observed that with the WiFi module connected along with the ESP32 and a Y-cable, the voltage between A-B when idle was only 0.06v. This is too low for reliable operation. Without the WiFi module, idle A-B was 3.87v which is ideal. Therefore, 330Ω bias resistors were added from A to VCC and from B to GND. This pulled the data "A" and "B" lines high and low, and the MAX3485 worked with the WiFi module connected simultaneously.
-- Once the WiFi module was removed, the bias resistors were also removed, and the system continued to function.
-- What's not clear is whether an auto-direction RS-485 adapter would function (with our without bias resistors) *in the absence of the WiFi module*.  Further testing is planned.  See [docs/rs485-auto-direction.md](docs/rs485-auto-direction.md) for more background.
-- The auto-direction adapters tend to be packaged nicely whereas the MAX3485 is just a chip that needs soldering 
-- Bus: 9600 baud, 8N1, ASCII frames.
-- ***The JP18 port is an inch from unshielded 60A 220V connections. Turn the breaker off before fiddling.***
+**Spa Controller:** Waterway Neo 1500/2100. All testing done on the 1500 but the2100 should work as well.
 
-## Wiring
-
-### JP18 Connector
+**Bus:** JP18 on the Neo controller. Designed for their (lousy) WiFi module. Runs at 9600 baud, 8N1, ASCII frames.
 
 ## ![jp18](C:\Users\Tim\Downloads\jp18.png)
 
-JP18 takes a **4-pin female Molex SL connector**. It is sometimes sold as a "DuPont MX2.54", but DuPont connectors usually do not have the clip that holds it in place, so they can work loose. The four pins are Pin4:GND (Leftmost), Pin3:Data-A, Pin2:Data-B, and Pin1:+5v (Rightmost). Connect them wrong and it will blow the entire board. (Ask me how I know). The end that connects to the RS-485 adapters can vary. They are often Grove connectors. Mine is currently soldered. I have not found a ready-made cable with the right connector on both ends, so for now you make one: solder (or crimp) the wires and cover the joints with heat-shrink tubing. Parts the author found:
+JP18 takes a **4-pin female Molex SL connector**. It is sometimes sold as a "DuPont MX2.54", but DuPont connectors usually do not have the clip that holds it in place, so they can work loose. The four pins are Pin4:GND (Leftmost), Pin3:Data-A, Pin2:Data-B, and Pin1:+5v (Rightmost). Connect them wrong or short them together with sloppy use of a multimeter probe and it will blow the entire board. (Ask me how I know). The end that connects to the RS-485 adapters can vary. They are often Grove connectors. Mine is currently soldered. I have not found a ready-made cable with the right connector on both ends, so for now you make one: solder (or crimp) the wires and cover the joints with heat-shrink tubing. Parts the author found:
 
-[Molex part page](https://www.molex.com/en-us/products/part-detail/50579404)
+[Molex connector](https://www.molex.com/en-us/products/part-detail/50579404)
 
-[Lee's Electronics: DuPont MX2.54 4P housing with pins](https://leeselectronic.com/en/product/212261-dupont-connector-mx254-4p-housing-w-pins.html)
+[Connector only](https://leeselectronic.com/en/product/212261-dupont-connector-mx254-4p-housing-w-pins.html)
 
-[One of the few the author could find with a clip to hold it in place](https://www.aliexpress.us/item/3256812342284567.html) (AliExpress)
+[Locking connector with pigtail](https://www.aliexpress.us/item/3256812342284567.html) or search AliExpress for "MX2.54 DuPont Housing with Lock"
 
-[Grove cables needed for the RS-485 adapter](https://www.aliexpress.us/item/3256809343137262.html) (AliExpress)
+[Grove cables for M5Stack products](https://www.aliexpress.us/item/3256809343137262.html)
 
 Check the pin order against the board before connecting anything, and keep the breaker off while you do, as above.
 
@@ -261,11 +250,56 @@ Check the pin order against the board before connecting anything, and keep the b
 >
 > ***When connecting the cable to JP18 your fingers are an inch away from 220V AC @ 60A, so don't get lazy and leave the breaker on!***
 
+### Prototype I
 
+**ESP Microcontroller:** M5Stack AtomS3 Lite (ESP32-S3), however most any ESP device should suffice.
+
+**Transceiver:** MAX3485 RS-485 board with an EN (DE + /RE) pin, 3.3 V, however other RS-485 devices may work
+
+The author tried multiple RS-485 adapters (M5 U094 and M5Stack RS485-ISO) that use auto-direction TX/RX control and neither worked. RX worked but it would not TX. Finally a MAX3485 chip with a driver-enable pin "EN" wired to an ESP32 GPIO was used, and everything worked. 
+
+At one point during testing, it was observed that with the WiFi module connected along with the ESP32 and a Y-cable, the voltage between A-B when idle was only 0.06v. This is too low for reliable operation. Without the WiFi module, idle A-B was 3.87v which is ideal. Therefore, 330Ω bias resistors were added from A to VCC and from B to GND. This pulled the data "A" and "B" lines high and low, and the MAX3485 worked with the WiFi module connected simultaneously.
+
+Once the WiFi module was removed, the bias resistors were also removed, and the system continued to function.
+
+What's not clear is whether an auto-direction RS-485 adapter would function (with our without bias resistors) *in the absence of the WiFi module*.  Further testing is planned.  See [docs/rs485-auto-direction.md](docs/rs485-auto-direction.md) for more background.
+
+The auto-direction adapters tend to be packaged nicely whereas the MAX3485 is just a chip that needs soldering 
+
+Materials:
+
+- ESP32 (I used an M5Stack Atom Lite) - $8
+  [AtomS3 Lite ESP32S3 Dev Kit | m5stack-store](https://shop.m5stack.com/products/atoms3-lite-esp32s3-dev-kit)
+- RS-485 transceiver MAX3485 - Pack of 5 for $9
+  [Amazon.com: MusRock 5pcs MAX3485 TTL to RS485 Serial Transceiver Module 3.3V Unidirectional Compact Board : Electronics](https://www.amazon.com/dp/B0FTFXT876)
+- This did not work because it uses auto-directional TX/RX sensing: [Isolated RS485 Unit | m5stack-store](https://shop.m5stack.com/products/isolated-rs485-unit)
+
+- I ordered one of these, it looks like a good option to solder the RS485 into place in a neat package that the Atom snaps into
+  [ATOMIC DIY Proto Kit for ATOM series | m5stack-store](https://shop.m5stack.com/products/atomic-proto-kit)
+
+![prototype](G:\Git\esphome-neo-spa\docs\img\prototype.jpg) 
+
+![wiring-diagram](L:\My Drive\_Rocky Mountain High, Hi Meadow Dr, Bailey\Cal Spa hot tub\wiring-diagram.png) 
+
+ 
+
+### Prototype II
+
+*Thanks to @simcole for helping with testing*
+
+This configuration used a single module containing an ESP32 and a RS-485 in one neat package, DIN mountable
+
+This unit supports hardware TX/RX and thus avoids the problems encountered with the auto-sensing models. This is a far superior package to my initial prototype
+
+![image-20261219150337641](docs\img\waveshare-esp32-s3-rs485-can.png) 
+
+
+
+## Wiring
 
 ### Wiring Diagram
 
-![wiring-diagram](L:\My Drive\_Rocky Mountain High, Hi Meadow Dr, Bailey\Cal Spa hot tub\wiring-diagram.png) 
+ 
 
 
 
