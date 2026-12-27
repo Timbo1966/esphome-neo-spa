@@ -25,6 +25,19 @@ static bool neo_sched_active(const uint8_t *regs, int reg, const T &now) {
   return false;
 }
 
+// Same test from saved values (day mask, start and length in minutes), for when the register copy is not read yet.
+// Used by "No communication from spa" in Listen Only Mode (the schedule is saved in flash).
+template <typename T>
+static bool neo_sched_active_vals(int days, int start, int len, const T &now) {
+  if (!now.is_valid() || len <= 0) return false;
+  int dow = now.day_of_week - 1;            // ESPHome: 1 = Sunday
+  int mins = now.hour * 60 + now.minute;
+  if ((days >> dow) & 1 && mins >= start && mins < start + len) return true;
+  int yday = (dow + 6) % 7;
+  if ((days >> yday) & 1 && start + len > 1440 && mins < start + len - 1440) return true;
+  return false;
+}
+
 // Days since 1970-01-01 for a calendar date (civil calendar, no time zone). Used by Filter Change Required.
 static int neo_days_from_civil(int y, int m, int d) {
   y -= m <= 2;

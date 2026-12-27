@@ -28,14 +28,14 @@ substitutions:
 
   # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
   pump1_panel_button: "0x00"      # key code sent by panel that steps pump1
-  pump1_status_field: "3"         # $G0 status field that shows status of pump 1 (see docs/neo-protocol.md)
+  pump1_status_field: "2"         # $G0 status field (F number) that shows status of pump 1 (see docs/neo-protocol.md)
   pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
 
   # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Some tubs call it an "Option"
-  # If it's "Pump2" then the panel key is 0x01, the status field is 3, and the status bit is 0x04. 
-  # If it's "Option" then the panel key is 0x08, the status field is 5, and the status bit is 0x01.
+  # If it's "Pump2" then the panel key is 0x01, the status field is F2, and the status bit is 0x04. 
+  # If it's "Option" then the panel key is 0x08, the status field is F4, and the status bit is 0x01.
   pump2_panel_button: "0x08"      # key code sent by panel that toggeles pump2 
-  pump2_status_field: "5"         # $G0 status field that shows status of pump 2 
+  pump2_status_field: "4"         # $G0 status field (F number) that shows status of pump 2 
   pump2_status_bitmask: "0x01"    # bits of that field that mean on 
 
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.

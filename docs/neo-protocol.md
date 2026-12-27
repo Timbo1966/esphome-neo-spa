@@ -109,11 +109,11 @@ Commands and responses are ASCII text. Commas are real bytes (0x2C). `$` starts 
 
 F0 is always either "0" or "1". It is *usually* `0` on status, reads and simple commands, and *usually* `1` on settings writes but I found some exceptions. It's root use is unknown. 
 
-A variable number of fields follow (F1, F2, F3, etc), which is dependent on the message type and purpose
+A variable number of fields follow the type (F0, F1, F2, F3, etc), which is dependent on the message type and purpose
 
 `!,AA,55` is a fixed trailer on every frame. **No checksum is used**. *This trailer is omitted from command documentation for brevity, but every message sent or received requires it.*
 
-Fields are numbered from F1, F2, F3, etc. The firmware, Learning Mode and the `*_status_field` substitutions use these numbers, so you may see them in the code.
+The type is not numbered. The fields after it are F0, F1, F2, F3, etc., up to the trailing `!,AA,55`, which is not numbered either. Example: in `$G0,0,00,01,80,90,62,00,!,AA,55` the type is `$G0`, F0 = `0`, F1 = `00`, F2 = `01`, F3 = `80`. The firmware, Learning Mode and the `*_status_field` substitutions use these numbers, so you may see them in the code.
 
 **Encodings differ per message, the biggest gotcha:**
 	Some fields are Hex, some are Decimal, some are BCD. This is explained in each message type.
@@ -286,7 +286,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 | Mask | Bit  | Name      | Access | Reset | Description                                                  |
 | ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
 | 0xF8 | 7‑3  | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x04 | 2    | PUMP2     | R      | 0     | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "3"` and `pump2_status_bitmask: "0x04"` to use it. |
+| 0x04 | 2    | PUMP2     | R      | 0     | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "2"` and `pump2_status_bitmask: "0x04"` to use it. |
 | 0x02 | 1    | JET1_HIGH | R      | 0     | Jet 1 running at high speed (jets).                          |
 | 0x01 | 0    | JET1_LOW  | R      | 0     | Jet 1 running at low speed (Recirculation Active). The spa controls this by itself. |
 
@@ -340,7 +340,7 @@ Examples: `00` = nothing running, `08` = Energy Interval run, `01` = filter cycl
 
 **Heater.** The heater has two stages, never on together: start-up (110 V) is F4, bit7, and full power is F6, bit7 . After about 4.5 min of heating the first clears and the second comes on. Both clear when heating stops.
 
-**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `RX: Unknown status bits: $G0 field <n> = <byte>, undocumented bits <mask> set (new: <mask>)` at WARN the first time per field and ESP32 run. 
+**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `RX: Unknown status bits: $G0 field <F number> = <byte>, undocumented bits <mask> set (new: <mask>)` at WARN the first time per field and ESP32 run. 
 
 #### `$G2` Get Clock
 
@@ -475,7 +475,7 @@ Confirmed (ESP32), including during priming. With the **Sync Spa Clock** switch 
 
 #### `$S4` Set Heat Mode
 
-**Fields:** field 0 is `<type>` = `$S4`; Field1 = `0`; Field2 = `<nn>`.
+**Fields:** the type is `<type>` = `$S4`; F0 = `0`; F1 = `<nn>`.
 
 `<nn>`: `00` = Normal, `01` = Economy, `02` = Vacation.
 
@@ -491,7 +491,7 @@ Read back with `$G8,0` -> `$G8,0,<nn>`.
 
 #### `$S1` Set Units
 
-**Fields:** field 0 is `<type>` = `$S1`; Field1 = `0`; Field2 = `<nn>`.
+**Fields:** the type is `<type>` = `$S1`; F0 = `0`; F1 = `<nn>`.
 
 `<nn>`: `00` = °F, `01` = °C.
 
@@ -501,7 +501,7 @@ Example (app, 2026-12-03, confirmed): `$S1,0,01,!,AA,55` -> `$A7,0,01,73,01` in 
 
 #### `$S8` Set Clock Mode
 
-**Fields:** field 0 is `<type>` = `$S8`; Field1 = `1`; Field2 = `<nn>`.
+**Fields:** the type is `<type>` = `$S8`; F0 = `1`; F1 = `<nn>`.
 
 `<nn>`: `00` = 12 h, `01` = 24 h.
 
@@ -513,7 +513,7 @@ Example: `$S8,1,01,!,AA,55` -> `$A7,0,01,5C,01` (24 h). Confirmed (app).
 
 Send: `$S5,1,F<n>,T,<hh>,<mm>,D,<dh>,<dm>`
 
-**Fields:** field 0 is `<type>` = `$S5`; Field1 = `1`; Field2 = `F<n>` (the letter F and the cycle number); Field3 = `T` (literal); Field4 = `<hh>`; Field5 = `<mm>`; Field6 = `D` (literal); Field7 = `<dh>`; Field8 = `<dm>`.
+**Fields:** the type is `<type>` = `$S5`; F0 = `1`; F1 = `F<n>` (the letter F and the cycle number); F2 = `T` (literal); F3 = `<hh>`; F4 = `<mm>`; F5 = `D` (literal); F6 = `<dh>`; F7 = `<dm>`.
 
 `<n>` = cycle 1-4. Start time, then duration, BCD-style.
 
@@ -532,7 +532,7 @@ Confirmed (app); times confirmed (ESP32) on 2026-12-02. One attempt got no reply
 
 #### Send: `$T9,1,<n-1>,<days>`
 
-**Fields:** field 0 is `<type>` = `$T9`; Field1 = `1`; Field2 = `<n-1>`; Field3 = `<days>`.
+**Fields:** the type is `<type>` = `$T9`; F0 = `1`; F1 = `<n-1>`; F2 = `<days>`.
 
 The app sends it right after Set Filter Cycle. `<n-1>` = cycle 0-3, `<days>` = day mask (3.4).
 
@@ -550,7 +550,7 @@ Confirmed (app, 2026-12-03): `$T9,1,00,01` -> `$A7,0,01,5F,01` (Sunday), `$T9,1,
 
 Send: `$A9,1,<count>,<start reg>,<data>`
 
-**Fields:** field 0 is `<type>` = `$A9`; Field1 = `1`; Field2 = `<count>`; Field3 = `<start reg>`; Field4 = `<data>` (`<count>` register bytes).
+**Fields:** the type is `<type>` = `$A9`; F0 = `1`; F1 = `<count>`; F2 = `<start reg>`; F3 = `<data>` (`<count>` register bytes).
 
 The general settings write. Hex for plain values, BCD for schedule bytes.
 
@@ -573,7 +573,7 @@ Schedule layout (5 bytes): `<days> <start hh> <start mm> <dur hh> <dur mm>`. `7F
 
 #### `$T3`, `$T6`, `$T7` Set Timeouts
 
-**Fields:** field 0 is `<type>` = `$T3`: Field1 = `1`; Field2 = `<high>`; Field3 = `<low>`; Field4 = `<0x48>`; Field5 = `<light>`. `$T6`: Field1 = `1`; Field2 = `<a>`; Field3 = `<b>`. `$T7`: Field1 = `1`; Field2 = `<a>`; Field3 = `<b>`.
+**Fields:** the type is `<type>` = `$T3`: F0 = `1`; F1 = `<high>`; F2 = `<low>`; F3 = `<0x48>`; F4 = `<light>`. `$T6`: F0 = `1`; F1 = `<a>`; F2 = `<b>`. `$T7`: F0 = `1`; F1 = `<a>`; F2 = `<b>`.
 
 **Expected reply:** an `$A7` announcement of the registers each one sets, as below.
 
@@ -591,7 +591,7 @@ The old notes map 0x46 = pump-high timeout, 0x47 = pump-low timeout, 0x49 = ligh
 
 Send: `$A9,1,05,78,<days><hh><mm><dh><dm>`
 
-**Fields:** field 0 is `<type>` = `$A9` as in Misc Settings: Field1 = `1`; Field2 = `05`; Field3 = `78`; Field4 = the five bytes `<days><hh><mm><dh><dm>`.
+**Fields:** the type is `<type>` = `$A9` as in Misc Settings: F0 = `1`; F1 = `05`; F2 = `78`; F3 = the five bytes `<days><hh><mm><dh><dm>`.
 
 The app's "Option timer" screen writes registers 0x78-0x7C with the usual schedule layout (day mask, start, duration, BCD). **We don't use it.**
 
@@ -605,7 +605,7 @@ The app's "Option timer" screen writes registers 0x78-0x7C with the usual schedu
 
 Send:`$T7,1,<minutes>,02`
 
-**Fields:** field 0 is `<type>` = `$T7`; Field1 = `1`; Field2 = `<minutes>` (hex); Field3 = `02` (always).
+**Fields:** the type is `<type>` = `$T7`; F0 = `1`; F1 = `<minutes>` (hex); F2 = `02` (always).
 
 Starts Serenity mode for `<minutes>` (hex, 5-240; the app offers no "off"), or changes the length while it runs. Serenity turns off recirculation (Jet 1 low), the heater and Jet 2 (Option); the light is not affected.
 
@@ -622,7 +622,7 @@ Example, 20 minutes: `$T7,1,14,02,!,AA,55` -> `$A7,0,01,53,14`, then `$G0,0,50,0
 
 Send: `$I0,0`
 
-**Fields:** field 0 is `<type>` = `$I0`; Field1 = `0`; nothing else.
+**Fields:** the type is `<type>` = `$I0`; F0 = `0`; nothing else.
 
 The app's "Reset" button sends `$I0,0,!,AA,55` (no data), repeated up to 3 times about 1-2 s apart.
 
@@ -837,7 +837,7 @@ Still open:
 
 ## 7. Still unknown
 
-- `$G0` field 1, field 5 bit 0x10, field 7 bits 6 and 2; how Serenity's 0x50 splits. (The two heating bits are the heater's two stages, 2.4.)
+- `$G0` F0, F4 bit 0x10, F6 bits 6 and 2; how Serenity's 0x50 splits. (The two heating bits are the heater's two stages, 2.4.)
 - Registers 0x00-0x45 (0x06/0x07 and 0x1A-0x1D changed during the 2026-12-04 lockup; the lock itself is 0x86).
 - Why `$G0` came in 25-30 min waves with no WiFi module (probably pump-on periods, see "When status frames are sent").
 - `$G1` fields, `$G3`, `$H3`, `$I0` (app Reset, effect unknown), `$F1`. 
@@ -903,7 +903,7 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
 
 - **Panel presses on JP18:** a key pressed on the spa's own panel sends nothing on JP18. The only visible effect is the `$G0` status change (and `$A7` for settings). `$A0,0,<key>` is what the ESP32 or the app sends *to* the controller. So Learning Mode shows the effect of a press, not the press itself; the Learn Note (typed by hand) labels it.
 - **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), then per changed field `LEARN MODE: Noticed change in $G0 status, field N changed from a to b. Bits changed: 0xNN` (reply to its own request) or `LEARN MODE: Received message: <type>, ...` (sent by the spa itself); other frame types the same way, `$A7` compared per register, `$G2` not at all. A Learn Note recalls what changed last time. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
-- **Jet 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` field 3, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Jet 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
+- **Jet 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` F2, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Jet 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
 
 ### 6.4 Registers 0x43 and 0x7E: what we know (2026-12-15)
 
@@ -982,8 +982,8 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
 
 1. **Panel key code.** The code the panel sends for a button. Known on the tested tub: `0x07` light, `0x00` pump 1 (Jet 1; one key steps off -> low -> high -> off), `0x08` the Option output (pump 2 here). Another tub may use other codes (a blower, a waterfall, a second two-speed pump; one owner reports `0x01` for a real second pump).
 2. **Status field and bitmask.** Where the spa says whether it is on. Turn on Learning Mode (Configuration section in Home Assistant): the ESP32 then sends no commands (only status requests) and logs each status change. Type what you are doing in Learn Note (for example "pump 2"), press the panel button, and read the log:
-   `LEARN MODE: Noticed change in $G0 status, field 3 changed from 00 to 01. Bits changed: 0x01`
-   That means field 3, bit 0x01. Press again for the next step: "field 3 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). Field numbers are those in 1.2 and 3.1 (`<type>` is field 0, Field1 is the constant `0`, `<mode>` is Field2, `<pumps>` Field3, `<acc>` Field4, `<heat>` Field5, `<temp>` Field6, `<filter>` Field7). On the tested tub: field 3 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; field 4 bit 0x80 = light, 0x40 = ozone; field 5 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
+   `LEARN MODE: Noticed change in $G0 status, field 2 changed from 00 to 01. Bits changed: 0x01`
+   That means F2, bit 0x01. Press again for the next step: "field 2 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). The "field" number in the log is the F number, as in 3.1 and the `$G0` tables (the type is not numbered, F0 is the constant `0`, `<mode>` is F1, `<pumps>` F2, `<acc>` F3, `<heat>` F4, `<temp>` F5, `<filter>` F6), and it is the value for `pumpN_status_field`. On the tested tub: F2 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; F3 bit 0x80 = light, 0x40 = ozone; F4 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
 3. **Toggle or cycle.** A *toggle* (a light, an option output, a one-speed pump): the key flips it on and off. Use a plain template switch whose state is the status bit, like "Jet 2" and "Light" in `esphome-neo-core.yaml`:
    ```yaml
    switch:
@@ -992,11 +992,11 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
        restore_mode: DISABLED
        lambda: |-
          if (!id(bus_ok)) return {};
-         return (id(g0_raw)[5] & 0x01) != 0;      // status field 5, bitmask 0x01
+         return (id(g0_raw)[4] & 0x01) != 0;      // status field F4, bitmask 0x01
        turn_on_action:
-         - lambda: if ((id(g0_raw)[5] & 0x01) == 0) id(neo_key)->execute(0x08);   // panel key
+         - lambda: if ((id(g0_raw)[4] & 0x01) == 0) id(neo_key)->execute(0x08);   // panel key
        turn_off_action:
-         - lambda: if ((id(g0_raw)[5] & 0x01) != 0) id(neo_key)->execute(0x08);
+         - lambda: if ((id(g0_raw)[4] & 0x01) != 0) id(neo_key)->execute(0x08);
    ```
    A *cycle* (Jet 1): the same key steps through several states. The bitmask value gives the state number (0 off, 1 low, 2 high) and the firmware presses until the target shows. Copy `pump1_state`, `pump1_presses`, the `pump1_goto` script, the 1 s interval and the "Jet 1" switch in `esphome-neo-core.yaml`, and change the numbers.
 4. **Two-bit values.** If the two bits are 0x03, a value of 3 is not expected: it is shown as unknown and the switch does nothing until the state is one of the known steps again.

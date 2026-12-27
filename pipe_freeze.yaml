@@ -54,7 +54,7 @@ interval:
           if (warned) { ESP_LOGI("spa", "Pipe freeze protection: pipe temperature is back (%.1f F)", t); warned = false; }
           const float trig = id(neo_pipe_trigger).state;
           if (!id(neo_pipe_protect).state || std::isnan(trig) || t >= trig) return;
-          if (id(learn_on) || !id(bus_ok) || !id(control_on) || id(priming)) return;
+          if (id(learn_on) || !id(bus_ok) || id(listen_only) || id(priming)) return;
           if (id(pump1_state) != 0) return;   // running (or unknown): never press, the next press would step to High
           if (waited && millis() - busy_ms < ${pipe_freeze_cooldown_min} * 60000UL) return;
           ESP_LOGI("spa", "Pipe freeze protection: pipes %.1f F < %.0f F, starting Jet 1 low", t, trig);

@@ -11,7 +11,7 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - It works by connecting an ESP32 with a RS-485 adapter into JP18, the Neo's WiFi module port. The ESP sends commands to the Neo controller, which thinks they are coming from the WiFI module and app. It works with the WiFi module still plugged in (with a Y-cable) or without it. The module and app are absolutely terrible, and the app does not run on modern Androids.  There is little reason to leave it connected.
 - **100% local control:** No cloud, no API's.
 - **Non-invasive connection:** Plugs into the JP18 RS-485 WiFi header on the mainboard; no splicing of the top panel wires.
-- **Thermostat:** The ESP presents a Home Assistant climate entity for water temperature and setpoint, with the spa heat modes as presets: **Normal**, **Economy** (the panel calls it Energy Saving) and **Vacation**. It works with the stock thermostat card, including the "Climate preset modes" dropdown. It shows only what the spa reports, so a change appears once the spa confirms it. The card shows "heating" only while the spa's heater bit is set (`$G0` field 5 bit 7 low, field 7 bit 7 high), otherwise "idle". The spa has no heater off: Off is listed, but choosing it does nothing. 
+- **Thermostat:** The ESP presents a Home Assistant climate entity for water temperature and setpoint, with the spa heat modes as presets: **Normal**, **Economy** (the panel calls it Energy Saving) and **Vacation**. It works with the stock thermostat card, including the "Climate preset modes" dropdown. It shows only what the spa reports, so a change appears once the spa confirms it. The card shows "heating" only while the spa's heater bit is set (`$G0` F4 bit 7 low, F6 bit 7 high), otherwise "idle". The spa has no heater off: Off is listed, but choosing it does nothing. 
 - **Jets, light, Serenity:** Switches for Light, Jet 1 (on = high speed), Jet 2 and Serenity (on = `serenity_minutes`, 30 by default; some tubs need a different `pump2_panel_button` and status bit).
 - **Pipe freeze protection (optional):** with a temperature sensor on the spa's pipes, the ESP32 starts recirculation (Jet 1 low) when the pipes drop below a trigger (default 50F), even in Silent Time or when pump is inactive. Once recirculation is active the spa should heat to your setpoint. The idea is to prevent unprotected pipes freezing even though the hot tub is not. With the tub kept hot, the pipes may never get that cold. It matters most on Vacation Mode or a low set temperature. **It depends on Home Assistant:** the pipe temperature comes from there, so if Home Assistant, WiFi or the sensor is down there is **no protection** (only a warning in the log). It does not notice a sensor stuck on its last value, cannot help if the power is out or the spa is not answering, raises no alarm, and has not yet been proven in a real freeze. Do not rely on it as your only freeze protection. To enable, edit the `pipe_temp_sensor`substitution in the wrapper yaml file, recompile and upload.
 
@@ -24,7 +24,7 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Log levels:** INFO shows changes only, DEBUG shows every frame. The Log Level select in HA is kept in flash and applied at boot; the ESP32 logs `Log level at boot: <level>` (at INFO, so you see it unless the level is WARN or ERROR) and `Log level now: <level>` each time a log client connects. `log_level` in your wrapper is only the first-boot default. Entities refresh from the ESP32's register copy every second and send to HA only on a change or once a minute, so HA is not flooded.
 - **Register watch:** `captures/registers/regwatch.py` compares the spa's registers with a baseline every day and flags unknown changes (it caught the Heater Overheat signature).
 - **Jet 1 switch:** one switch that means High (on only at High; Low is the "Recirculation Active" sensor). Turning it on presses the panel key until High is reached, checking the status frame after each press (at most 4 presses); turning it off from High presses until Off. How to find the key and status bits for a different spa: `docs/neo-protocol.md`, "Finding your spa's keys and status bits".
-- **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `LEARN MODE: Noticed change in $G0 status, field 4 changed from 00 to 80. Bits changed: 0x80` (field = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). A Learn Note labels a press and shows what changed last time. It does not find the key code needed to press the button.
+- **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `LEARN MODE: Noticed change in $G0 status, field 3 changed from 00 to 80. Bits changed: 0x80` (field = F number = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). A Learn Note labels a press and shows what changed last time. It does not find the key code needed to press the button.
 
 ## Requirements
 
@@ -80,9 +80,9 @@ These change something on the spa. They are the ones to put on a dashboard.
 | Entity                  | What it does                                                 |
 | ----------------------- | ------------------------------------------------------------ |
 | Hot Tub (climate)       | The set temperature (60-104 F), heating status and the heat mode as presets Normal / Economy / Vacation (same setting as Heat Mode). Picking a preset leaves the set temperature to the spa. The spa has no heater off, so choosing Off does nothing. The card shows "heating" while the heater bit is on and "idle" otherwise. |
-| Light (switch)          | Tub light on/off (the panel Light key toggles it). Shows unknown while the spa is not answering. |
+| Light (switch)          | Tub light on/off (the panel Light key toggles it). Keeps its last value while the spa is silent (see Last Update Age). |
 | Jet 1 (switch)          | On = High only (the panel key is pressed until High is reached). Low is the Recirculation Active sensor. |
-| Jet 2 (switch)          | Second pump or "Option" output. The key is `pump2_panel_button` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `3` and `0x04`. Shows unknown while the spa is not answering. |
+| Jet 2 (switch)          | Second pump or "Option" output. The key is `pump2_panel_button` (default `0x08`) and the state is read from `pump2_status_field` / `pump2_status_bitmask` (default `<heat>` bit 0x01). For a real second pump use `0x01`, `2` and `0x04`. Keeps its last value while the spa is silent (see Last Update Age). |
 | Serenity (switch)       | Starts Serenity mode for `serenity_minutes` (default 30): quiet mode with recirculation, the heater and jets off; the light is not affected. It ends by itself or at the panel. |
 | Heat Mode (select)      | Normal, Economy (the spa checks the water temperature less often) or Vacation (setpoint 60 F). See Heat modes below. |
 | Rotate Display (switch) | Turns the panel display 180 degrees.                         |
@@ -113,8 +113,8 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | Filter Cycle 1-4 Start (time)                                | When each filter cycle starts. Manual defaults: cycle 1 at 8:00 AM, cycle 2 at 8:00 PM, 3 and 4 off. |
 | Filter Cycle 1-4 Length (number, minutes)                    | How long each cycle runs (0 = off).                          |
-| No Heat Time Start / Length                                  | When the heater is blocked each day, and for how long.       |
-| Silent Time Start / Length                                   | When the quiet period (pumps and ozone off) starts each day, and how long it lasts. |
+| No Heat Time (time) / No Heat Time Duration                    | When the heater is blocked each day, and for how long.       |
+| Silent Time / Silent Time Duration                           | When the quiet period (pumps and ozone off) starts each day, and how long it lasts. |
 | Energy Interval (number, 15-240 min, step 15)                | How often the spa wakes to check the water temperature (register 0x59). The spa ships at 240; 30 is advised for cold climates. The write is read back and verified. |
 | Temperature Units                                            | Fahrenheit or Celsius on the panel and for the setpoint.     |
 | Language                                                     | Panel language.                                              |
@@ -126,8 +126,8 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Pipe Freeze Trigger (number, 33-70 F)                        | Pipe temperature that starts recirculation (default 50).     |
 | Sync Spa Clock (switch)                                      | On (default): the spa clock is set from HA time when the ESP32 starts, after the spa restarts, and at an hourly check when it is 60 s or more out. Off: the ESP32 never sets the clock. |
 | Wait until priming finishes to transmit (switch)             | Off (default): normal. On: while the spa is priming (about 4 min after power-up) the ESP32 sends only the `$G0` status polls; everything else waits, and sending resumes 10 s after priming ends. |
-| Enable Hot Tub Control (switch)                              | Master switch. Off = listen only: the ESP32 sends nothing to the spa. |
-| Learning Mode (switch) and Learn Note (text)                 | Sends no commands (status polling only) and logs each status change with the field and bits that changed. Type the Learn Note before pressing a panel button. Off after a reboot. |
+| Listen Only Mode (switch)                                    | Off (default): normal. On: the ESP32 sends nothing at all to the spa (no commands, keys, polls, register reads, clock sync or Pipe Freeze presses) and only listens. Kept across reboots. HA values then refresh only when the spa broadcasts (Energy Interval runs, changes). |
+| Learning Mode (switch) and Learn Note (text)                 | Kept across reboots (a WARN at boot says when it is on; Listen Only Mode overrides it). Sends no commands (status polling only) and logs each status change with the field and bits that changed. Type the Learn Note before pressing a panel button. Off after a reboot. |
 | Log Level (select)                                           | How much the ESP32 logs. Kept across reboots.                |
 | Restart ESP32 (button)                                       | Reboots the ESP32 only, not the spa.                         |
 
@@ -136,22 +136,22 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Entity                                                       | What it shows                                                |
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | Target Temperature                                           | The setpoint in F.                                           |
-| Heater (text)                                                | Off / Low (start-up, 110 V) / High (full power, 220 V; about 4.5 min after start-up). |
+| Heater State (text)                                          | Off / Low (start-up, 110 V) / High (full power, 220 V; about 4.5 min after start-up). |
 | At Target Temperature                                        | On when the water has reached the setpoint.                  |
 | Recirculation Active                                         | Jet 1 on Low, run by the spa itself.                         |
-| Energy Interval Running                                      | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
-| Active Filter Cycle                                          | 0 = none running, 1-4 = the running filter cycle.            |
-| Priming                                                      | On while the spa primes after power-up.                      |
-| Ozone                                                        | On while the ozone output is on.                             |
+| Energy Interval Active                                       | The spa's own 60 s temperature-check run (Jet 1 Low) that starts every Energy Interval. |
+| Filter Cycle Active                                          | 0 = none running, 1-4 = the running filter cycle.            |
+| Priming Active                                               | On while the spa primes after power-up.                      |
+| Ozone Generator Active                                       | On while the ozone output is on.                             |
 | No Heat Time Active / Silent Time Active                     | On while those daily schedules are in force.                 |
 | Filter Change Required                                       | On when the filter is older than Filter Change Frequency (off until the button has been pressed once). Counts as a Reminder in Hot Tub Alarm. |
-| The fault sensors (Heater Overheat, Freeze Warning and the rest) are listed under Alerts. |                                                              |
+| The fault sensors (Heater Overheat Alert, Freeze Warning Alert and the rest) are listed under Alerts. |                                                              |
 
 ### Diagnostic
 
 | Entity                            | What it shows                                                |
 | --------------------------------- | ------------------------------------------------------------ |
-| Bus Active                        | On while the spa answered within `bus_offline_s` (30 s). When off, the live values show unknown instead of going stale. |
+| Bus Active                        | On while the spa answered within `bus_offline_s` (30 s). When off, every other value keeps its last reading (Tim, 2026-12-23); Last Update Age says how old it is and the card shows a "Last Update" badge over 10 min. |
 | Config Loaded                     | On once the settings registers have been read.               |
 | Last Command Acked                | On for `ack_ok_s` after the spa acknowledged a command.      |
 | Corrupt Frames / Unknown Messages | Counters of bad and unrecognised frames. Messages from the Waterway WiFi module are not counted; they log at DEBUG as "WiFi Module $nn message ignored". |
@@ -167,22 +167,22 @@ The firmware only reports problems. It never sends a phone alert; Home Assistant
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | Hot Tub Alarm (binary sensor)                                | On while any included alarm is active.                       |
 | Hot Tub Alarm Level (text)                                   | `None`, `Reminder`, `Warning` or `Critical` (the highest active). |
-| Hot Tub Alarms (text)                                        | The active alarms, comma-separated, Critical first, then Warning, then Reminder, or `None`. Several can be active at once. |
+| Hot Tub Alarm Detail (text)                                        | The active alarms, comma-separated, Critical first, then Warning, then Reminder, or `None`. Several can be active at once. |
 | They update within 1 second of a change. Each alarm can be left out with its `alarm_include_*` setting (set to `"false"` in the settings block). |                                                              |
 | Alarm (problem sensor)                                       | Level                                                        |
 | ---                                                          | ---                                                          |
-| Heater Overheat                                              | Critical                                                     |
-| Heating Without Pump                                         | Critical                                                     |
-| Freeze Warning                                               | Critical                                                     |
-| High Water Temperature                                       | Critical                                                     |
-| Spa Not Responding (Bus Active off)                          | Warning                                                      |
-| Commands Ignored                                             | Warning                                                      |
-| Recirculation Failure                                        | Warning                                                      |
-| Filter Cycle Failure                                         | Warning                                                      |
-| Unknown Status Bits                                          | Warning                                                      |
+| Heater Overheat Alert                                        | Critical                                                     |
+| Heating Without Pump Alert                                   | Critical                                                     |
+| Freeze Warning Alert                                         | Critical                                                     |
+| High Water Temperature Alert                                 | Critical                                                     |
+| Spa Offline Alert                                            | Warning (normal mode: no frame for 30 s. Listen Only Mode: no frame for one Energy Interval plus 10 min, never inside Silent Time, counted from its end; the Energy Interval and Silent Time are not saved, so after an ESP32 reboot it waits until the spa announces them) |
+| Commands Ignored Alert                                       | Warning                                                      |
+| Recirculation Failure Alert                                  | Warning                                                      |
+| Filter Cycle Failure Alert                                   | Warning                                                      |
+| Unknown Status Bits Alert                                    | Warning                                                      |
 | Filter Change Required                                       | Reminder                                                     |
 | Reminder is the lowest level: note that Hot Tub Alarm also turns on for it. Each alarm is also its own entity, so you can alert on one alone. |                                                              |
-| Example Alert2 alarm (the phone alert text is the contents of Hot Tub Alarms; use your own notifier; entity ids depend on your device and area names): |                                                              |
+| Example Alert2 alarm (the phone alert text is the contents of Hot Tub Alarm Detail; use your own notifier; entity ids depend on your device and area names): |                                                              |
 
 ```yaml
 - domain: home
@@ -372,14 +372,14 @@ substitutions:
 
   # Pump 1 ("Jet 1" in HA): the two-speed pump, stepped by ONE key (off -> low -> high -> off).
   pump1_panel_button: "0x00"      # key code sent by panel that steps pump1
-  pump1_status_field: "3"         # $G0 status field that shows status of pump 1 (see docs/neo-protocol.md)
+  pump1_status_field: "2"         # $G0 status field (F number) that shows status of pump 1 (see docs/neo-protocol.md)
   pump1_status_bitmask: "0x03"    # bits of that field: 0x00 off, 0x01 low, 0x02 high
 
   # Pump 2 ("Jet 2" in HA): one on/off key. Tubs differ. Some tubs call it an "Option"
-  # If it's "Pump2" then the panel key is 0x01, the status field is 3, and the status bit is 0x04. 
-  # If it's "Option" then the panel key is 0x08, the status field is 5, and the status bit is 0x01.
+  # If it's "Pump2" then the panel key is 0x01, the status field is F2, and the status bit is 0x04. 
+  # If it's "Option" then the panel key is 0x08, the status field is F4, and the status bit is 0x01.
   pump2_panel_button: "0x08"      # key code sent by panel that toggeles pump2 
-  pump2_status_field: "5"         # $G0 status field that shows status of pump 2 
+  pump2_status_field: "4"         # $G0 status field (F number) that shows status of pump 2 
   pump2_status_bitmask: "0x01"    # bits of that field that mean on 
 
   # Pipe freeze protection: a Home Assistant temperature sensor on the spa pipes (degrees F). Leave out for none.
