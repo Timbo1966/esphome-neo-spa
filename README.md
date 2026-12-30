@@ -19,12 +19,12 @@ Tested only on the Neo 1500 but believed to work on the 2100 as well. The 2100 o
 - **Energy Interval:** A number (Configuration, 15-240 min in steps of 15) for how often the spa wakes to check the temperature. It writes register 0x59 (minutes, as hex) and the write is read back and verified like any other (look for `Change confirmed: register 0x59 = <minutes>` in the log; the spa's own Energy Interval menu should show the same). Around 30 minutes is advised; the spa ships at 240 (4 h). The reading and the heater depend on it: see the limitations below.
 - **Filter change reminder:** "Change Filter Now" (button; the confirmation is done on the dashboard, see below; stores today as "Filter Last Changed", a configuration date that survives reboots), "Filter Change Frequency" (days, 1-730, default 180) and "Filter Change Required" (problem sensor: on when today minus the last change is more than the frequency; off until the button has been pressed once).
 - **Write verification:** Every write is read back (about 1 s later) and logged as "Change confirmed" or "Change NOT confirmed".
-- **Clock sync:** With the Sync Spa Clock switch on, the spa clock is set from HA when the ESP32 or the spa starts, and corrected at an hourly check if it has drifted.
+- **Clock sync:** With the Sync Spa Clock switch on, the ESP32 stays quiet while the spa starts up (nothing is sent until 10 s after the controller's last `$F2` probe), polls the status, checks the spa clock 10 s after that reply, and checks it every 5 minutes after that, and sets it from HA only when it is not set, 60 s or more out, or on the wrong day. A set that does not take is retried after 12 s.
 - **Protocol decoder:** `neo_frame_text.h` (`neo_frame_text()`) writes every RS-485 frame to the log in plain English (e.g. "Turning light on", "Register Update: heat mode = Economy").
 - **Log levels:** INFO shows changes only, DEBUG shows every frame. The Log Level select in HA is kept in flash and applied at boot; the ESP32 logs `Log level at boot: <level>` (at INFO, so you see it unless the level is WARN or ERROR) and `Log level now: <level>` each time a log client connects. `log_level` in your wrapper is only the first-boot default. Entities refresh from the ESP32's register copy every second and send to HA only on a change or once a minute, so HA is not flooded.
 - **Register watch:** `captures/registers/regwatch.py` compares the spa's registers with a baseline every day and flags unknown changes (it caught the Heater Overheat signature).
 - **Jet 1 switch:** one switch that means High (on only at High; Low is the "Recirculation Active" sensor). Turning it on presses the panel key until High is reached, checking the status frame after each press (at most 4 presses); turning it off from High presses until Off. How to find the key and status bits for a different spa: `docs/neo-protocol.md`, "Finding your spa's keys and status bits".
-- **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `LEARN MODE: Noticed change in $G0 status, field 3 changed from 00 to 80. Bits changed: 0x80` (field = F number = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). A Learn Note labels a press and shows what changed last time. It does not find the key code needed to press the button.
+- **Learning Mode** (Configuration): finds where your spa reports each panel button. The ESP32 sends no commands (status requests only). Start from a clean slate: setpoint well below the water temperature, all pumps, recirculation and light off, no filter cycle running (the log lists any of these that are not met). Then press a panel button and read `Change in $G0 status: Field 3 changed from 00 to 80. Bits changed: 0x80` (field = F number = `status_field`, bits = `status_bitmask`; messages the spa sends by itself read `Received message: ...`). Changes that happen on their own are ignored (water temperature, heater, at temperature, ozone, filter bits, clock; `learn_ignore_masks`). It does not find the key code needed to press the button.
 
 ## Requirements
 
@@ -122,12 +122,15 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Panel Lock (select)                                          | Locks the panel: Off, Panel, Temp or Menu.                   |
 | Change Filter Now (button)                                   | Press after changing the filter: sets Filter Last Changed to today. Put a confirmation on the dashboard button (see "Confirming 'Change Filter Now' on the dashboard" below). |
 | Filter Change Frequency (number, days)                       | How many days a filter lasts before Filter Change Required turns on (default 180). |
+| Clock Set Delay (number, seconds)                            | Seconds to wait after priming ends before the ESP32 may set the spa clock (default 60; 0 = right after priming). The wait restarts at every ESP32 start and spa reboot. |
 | Pipe Freeze Protection (switch)                              | Only with `pipe_temp_sensor` set. On (default): starts recirculation when the pipes drop below the trigger. See "Pipe freeze protection". |
 | Pipe Freeze Trigger (number, 33-70 F)                        | Pipe temperature that starts recirculation (default 50).     |
-| Sync Spa Clock (switch)                                      | On (default): the spa clock is set from HA time when the ESP32 starts, after the spa restarts, and at an hourly check when it is 60 s or more out. Off: the ESP32 never sets the clock. |
+| Simulate WiFi Module (switch)                                | On: when the controller asks "WiFi module there?" (`$F2,0`, at every spa boot) the ESP32 answers `$F2,0,6E` about 0.25 s later, as a real WiFi module does. Off (default): no answer. Never answers in Listen Only or Learning Mode. |
+| Register Load (switch)                                       | On (default): the ESP32 reads the spa settings registers at start-up and every 10 min. Off: no scheduled settings reads (test aid); only status and clock polls are sent. |
+| Sync Spa Clock (switch)                                      | On (default): a clock poll 10 s after the first status reply of the start-up (see Quiet start-up in the protocol doc) and every 5 min, and the clock is set from HA time only when it is not set, 60 s or more out, or on the wrong day, and only after the Clock Set Delay (seconds, default 60) has passed since priming ended. Off: the ESP32 never sets the clock. |
 | Wait until priming finishes to transmit (switch)             | Off (default): normal. On: while the spa is priming (about 4 min after power-up) the ESP32 sends only the `$G0` status polls; everything else waits, and sending resumes 10 s after priming ends. |
 | Listen Only Mode (switch)                                    | Off (default): normal. On: the ESP32 sends nothing at all to the spa (no commands, keys, polls, register reads, clock sync or Pipe Freeze presses) and only listens. Kept across reboots. HA values then refresh only when the spa broadcasts (Energy Interval runs, changes). |
-| Learning Mode (switch) and Learn Note (text)                 | Kept across reboots (a WARN at boot says when it is on; Listen Only Mode overrides it). Sends no commands (status polling only) and logs each status change with the field and bits that changed. Type the Learn Note before pressing a panel button. Off after a reboot. |
+| Learning Mode (switch)                                       | Kept across reboots (a WARN at boot says when it is on; Listen Only Mode overrides it). Sends no commands (status polling only) and logs each status change with the field and bits that changed. Off after a reboot. |
 | Log Level (select)                                           | How much the ESP32 logs. Kept across reboots.                |
 | Restart ESP32 (button)                                       | Reboots the ESP32 only, not the spa.                         |
 
@@ -154,9 +157,10 @@ Settings that are kept in the spa or the ESP32 (they appear under Configuration 
 | Bus Active                        | On while the spa answered within `bus_offline_s` (30 s). When off, every other value keeps its last reading (Tim, 2026-12-23); Last Update Age says how old it is and the card shows a "Last Update" badge over 10 min. |
 | Config Loaded                     | On once the settings registers have been read.               |
 | Last Command Acked                | On for `ack_ok_s` after the spa acknowledged a command.      |
-| Corrupt Frames / Unknown Messages | Counters of bad and unrecognised frames. Messages from the Waterway WiFi module are not counted; they log at DEBUG as "WiFi Module $nn message ignored". |
+| Corrupt Frames / Unknown Messages | Counters of bad and unrecognised frames. Messages from the Waterway WiFi module are not counted; they show in the log as a normal RX line. |
 | Last Spa Boot / Last ESP32 Boot   | When the spa and the ESP32 last restarted.                   |
 | WiFi Signal / IP Address          | The ESP32's WiFi signal and address.                         |
+| Spa Clock                         | The spa's own clock as mm-dd-yy hh:mm am\|pm (read every 5 min and counted forward); "Not set" until the clock is set after a power-up. |
 | Clock Format                      | The panel's 12/24 h setting.                                 |
 
 ### Alerts
@@ -172,7 +176,6 @@ The firmware only reports problems. It never sends a phone alert; Home Assistant
 | Alarm (problem sensor)                                       | Level                                                        |
 | ---                                                          | ---                                                          |
 | Heater Overheat Alert                                        | Critical                                                     |
-| Heating Without Pump Alert                                   | Critical                                                     |
 | Freeze Warning Alert                                         | Critical                                                     |
 | High Water Temperature Alert                                 | Critical                                                     |
 | Spa Offline Alert                                            | Warning (normal mode: no frame for 30 s. Listen Only Mode: no frame for one Energy Interval plus 10 min, never inside Silent Time, counted from its end; the Energy Interval and Silent Time are not saved, so after an ESP32 reboot it waits until the spa announces them) |
@@ -440,12 +443,12 @@ captive_portal:
 
 The firmware has DEBUG compiled in and starts at the `log_level` you set (INFO by default).
 
-- **INFO:** only what changed, e.g. `RX: Status update: Temp changed to 103.0F, heater low`, `RX: Register Update: heat mode = Vacation`, `TX: Turning light on`. Status frames that change nothing, and the ESP32's own routine polls and their replies, are not shown. All lines use the tag `spa`. When a Silent Time or No Heat Time begins and ends (by the ESP32's clock), it logs "Silent Time starting" / "ending" and "No Heat Time starting" / "ending"; nothing when the length is 0.
+- **INFO:** only what changed, each with the frame it came from in parentheses, e.g. `Status update: Temp is 103.0F, heater low ($G0,0,00,00,00,10,67,80)`, `Register Update: heat mode = Vacation (register 0x5D)`, `Setting temperature to 104F ($S3,0,68)`, `Setting Jet 1 to high, press 1 ($A0,0,00)`. Status frames that change nothing, and the ESP32's own routine polls and their replies, are not shown. All lines use the tag `spa`. When a Silent Time or No Heat Time begins and ends (by the ESP32's clock), it logs "Silent Time starting" / "ending" and "No Heat Time starting" / "ending"; nothing when the length is 0.
 
 - **DEBUG:** every frame on one line, raw frame then decoded text, plus what changed for status frames:
 
   ```
-  RX: $G0,0,00,01,00,10,67,00,!,AA,55 | Water:103.0F, Target:104.0F, Heat mode:normal, Heater:off, At target:no, Jet1:low, Jet2:off, Light:off, Ozone:off, Filter cycle:none, Energy Interval run:no, Serenity:no, Priming:no (Temp changed to 103.0F)
+  RX: $G0,0,00,01,00,10,67,00,!,AA,55 | Temp:103.0F, Heater:Off, At target:no, Jet1:low, Jet2:off, Light:off, Ozone:off, Filter cycle:none, Energy Interval run:no, Serenity:no, Priming:no, Overheat:no (Temp is 103.0F)
   ```
 
   Change the level at run time with the **Log Level** select (under the device's configuration entities in Home Assistant); it is remembered across reboots (`log_level` is only the first-boot default). Logs are only streamed to whoever is watching (ESPHome dashboard, HA's device logs); Home Assistant does not store them.

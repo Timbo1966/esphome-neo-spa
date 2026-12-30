@@ -82,7 +82,7 @@ The RJ-45 topside panel communication is covered separately in [neo-top-panel.md
 
 #### WiFi module messages of unknown use
 
-The Waterway WiFi module (or its app) sends these, and what they are for is not known. The ESP32 does not count them as Unknown Messages; it logs `WiFi Module $nn message ignored` at DEBUG.
+The Waterway WiFi module (or its app) sends these, and what they are for is not known. The ESP32 does not count them as Unknown Messages; it shows them as a normal RX line in the log.
 
 | Message | Seen |
 |---|---|
@@ -159,7 +159,7 @@ Advertises the spa's current date & time
 **When:** Once at boot, right after every Set Date/Time, and in reply to `$G2,0`.
 
 ```
-$G2,0,<F1>,<F2>,<F3>,<F4>,<F5>,<F6>,<F7>,<F8>
+$G2,0,<F1>,<F2>,<F3>,<F4>,<F5>,<F6>,<F7>
 ```
 Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 
@@ -171,9 +171,9 @@ Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 | `<F4>` | decimal | Day of week: Monday = 00 ... Sunday = 06. **`09` = clock not set since power-up** <br />(once thought to be a constant; it isn't. It's more like a flag to indicate "Clock is not set") |
 | `<F5>` | decimal | Hour, 00-23 |
 | `<F6>` | decimal | Minute |
-| `<F8>` | decimal | Second |
+| `<F7>` | decimal | Second |
 
-#### `$G1` Identity
+#### `$G1` Controller broadcast, purpose unknown
 
 *SUSPECTED, BUT UNCONFIRMED*
 
@@ -183,7 +183,7 @@ Example: `$G2,0,26,12,02,02,21,15,00,!,AA,55` = 2026-12-02 21:15:00, Wednesday.
 
 <F1-F3> = 3 byte string
 
-Example: `$G1,0,02,C0,51` (current board; the old board sent `06,C0,80`). Fields unknown. Board rev? Firmware version?
+Example: `$G1,0,02,C0,51` (current board; the old board sent `06,C0,80`). Fields and purpose unknown (an ID, a button-to-hardware map, or a list of installed accessories are all possible).
 
 #### `$A7` Register announcement
 
@@ -235,7 +235,7 @@ Sent by ESP32 periodically
 | -------------------------------- | ------------------------------------------------------------ |
 | `$G0,0`                          | after 5 s without a status frame; and once every 60 s whatever else arrived; and after every command (see below) |
 | `$G7,0`                          | every 60 s                                                   |
-| `$G2,0`                          | every 5 min, and after a clock set                           |
+| `$G2,0`                          | 10 s after the reply to the first status poll of a start-up, then 5 min after the last poll; 12 s after a clock set (see 6. Polling) |
 | `$A4` reads, 0x3C-0x8B (8 reads) | 15 s after start-up and every 10 min                         |
 | Read-back of a write             | about 1 s after every write, see below                       |
 
@@ -267,7 +267,7 @@ Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heatin
 
 - The ESP32 listens and updates it's internal variable and HA entities whenever this is received
 
-##### **`Field1: (mode)`**
+##### **`F1: (mode)`**
 
 | Mask | Bit  | Name      | Access | Reset | Description                                                  |
 | ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
@@ -281,7 +281,7 @@ Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heatin
 
 Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, 
 
-##### `Field2: (pumps)`
+##### `F2: (pumps)`
 
 | Mask | Bit  | Name      | Access | Reset | Description                                                  |
 | ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
@@ -290,7 +290,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 | 0x02 | 1    | JET1_HIGH | R      | 0     | Jet 1 running at high speed (jets).                          |
 | 0x01 | 0    | JET1_LOW  | R      | 0     | Jet 1 running at low speed (Recirculation Active). The spa controls this by itself. |
 
-##### `Field3: (accessories)`
+##### `F3: (accessories)`
 
 | Mask | Bit  | Name    | Access | Reset | Description                                                  |
 | ---- | ---- | ------- | ------ | ----- | ------------------------------------------------------------ |
@@ -298,7 +298,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 | 0x40 | 6    | OZONE   | R      | 1     | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor) |
 | 0x3F | 5‑0  | Unknown | R      | 0     | Never seen set.                                              |
 
-##### `Field4: (heat)`
+##### `F4: (heat)`
 
 | Mask | Bit  | Name     | Access | Reset | Description                                                  |
 | ---- | ---- | -------- | ------ | ----- | ------------------------------------------------------------ |
@@ -311,7 +311,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 
 Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Jet 2 on.
 
-##### **`Field5: (temp)`**
+##### **`F5: (temp)`**
 
 Current temperature. One byte, hex, in the current units.
 
@@ -319,7 +319,7 @@ For **Fahrenheit**: In °F it stores whole degrees directly. 102°F = 66 (hex), 
 
 For **Celsius**: The register holds one whole number (0-255). In °C the panel works in half degrees (Ex: 38.5, 39.0, 39.5), which a whole number can't hold, so the spa stores °C *doubled*. Ex: 39.0°C is stored as 39.0 x 2 = 78, which is `4E` in hex, 38.5°C is stored as 38.5 x 2 = 77, which is `4D` in hex.
 
-##### `Field 6: (filter & heat)`
+##### `F6: (filter & heat)`
 
 Bits 0-5 say what is cycle is running; bits 6 and 7 belong to the heater.
 
@@ -340,7 +340,7 @@ Examples: `00` = nothing running, `08` = Energy Interval run, `01` = filter cycl
 
 **Heater.** The heater has two stages, never on together: start-up (110 V) is F4, bit7, and full power is F6, bit7 . After about 4.5 min of heating the first clears and the second comes on. Both clear when heating stops.
 
-**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `RX: Unknown status bits: $G0 field <F number> = <byte>, undocumented bits <mask> set (new: <mask>)` at WARN the first time per field and ESP32 run. 
+**Unknown bits:** every bit marked "Never seen set" in the `$G0` tables above is a documented unknown. If one is set, the firmware turns on the "Unknown Status Bits" binary sensor for at least 60 s and logs `Unknown status bits SET: field 5 = 0x14, field 4 = 0x02` (every F number that holds an undocumented bit, with its byte) at WARN whenever the set changes, and an INFO line when they clear. 
 
 #### `$G2` Get Clock
 
@@ -381,8 +381,12 @@ Expected Reply: `$G8,0,<nn>`
 
 * `00` = Normal, `01` = Economy, `02` = Vacation
 
+**Not used by the ESP32 (2026-12-28):** the heat mode, filter cycles and other settings come from the `$A4` register reads (and `$A7` announcements).  The firmware never sends `$G8` or `$G9` itself (the fallback was removed 2026-12-29: `$A4` has been reliable).
+
 #### `$G9` Get Filter Cycles
 Read the filter schedules, two cycles per request.
+
+**Not used by the ESP32 (2026-12-28):** the heat mode, filter cycles and other settings come from the `$A4` register reads (and `$A7` announcements).  The firmware never sends `$G8` or `$G9` itself (the fallback was removed 2026-12-29: `$A4` has been reliable).
 
 Cycles 1 and 2
 Send: `$G9,0,<group>`
@@ -469,9 +473,11 @@ Example, Wed 2 Dec 2026 9:15:00 PM:
 $S6,1,D,26,12,02,W,2,T,21,15,00,!,AA,55
 -> $G2,0,26,12,02,02,21,15,00
 ```
+The WiFi app has also set the clock once in our captures (`neo3.pcap`, 2026-11-12 08:40 MT, about 22 min after power-up): `$S6,1,D,26,08,05,W,6,T,15,25,00`. The owner picked those values by hand in the app (not a phone sync), so the weekday does not match the date, and the controller accepted it anyway (it does not check the weekday against the date).
+
 Second example, Fri 1 Jan 2027 7:05:00 AM: `$S6,1,D,27,01,01,W,4,T,07,05,00,!,AA,55` -> `$G2,0,27,01,01,04,07,05,00`.
 
-Confirmed (ESP32), including during priming. With the **Sync Spa Clock** switch on, the firmware sends it (from HA's time) when the ESP32 starts, when the spa's clock reads "not set" (dow 09), and at an hourly check if the clock is `clock_drift_s` (60 s) or more out. With the switch off, or in Learning Mode, it never writes the clock.
+Confirmed (ESP32), including during priming. With the **Sync Spa Clock** switch on, the firmware compares the reply to each of its own `$G2,0` clock polls with HA's time and sends `$S6` only when the clock reads "not set" (dow 09), is `clock_drift_s` (60 s) or more out, or is on another day. The first poll goes out `clock_first_poll_s` (90 s) after the ESP32 starts, or `clock_priming_poll_s` (30 s) after the spa starts priming while the ESP32 stays up (the spa is busy starting up and ignored a set sent 2.5 s before its own start-up dump on 2026-12-27); later polls are `clock_poll_s` (5 min) after the last one. After a set it polls again `clock_verify_s` (12 s) later and sets again if the clock is still wrong (3 tries). The spa's own `$G2` (boot announcement, echo of a set) is not acted on. With the switch off, or in Learning Mode, it never writes the clock.
 
 #### `$S4` Set Heat Mode
 
@@ -761,31 +767,64 @@ The locks are mutually exclusive: 0x86 holds one value, so only one lock can be 
 
 ## 5. Boot Process
 
-`$F2,0` is the controller asking "is a WiFi module there?". It only appears at boot (all logged probes, Nov 30 to Dec 3) and is never relayed to the cloud.
+How the controller starts, what each side sends and when. Times are approximate and measured from the controller's first frame ("t0") unless noted; the test records in 5.5 have the exact captures.
 
-| | No WiFi module | WiFi module plugged in, not answering | WiFi module answering |
-|---|---|---|---|
-| Seen | Oct 2026; Dec 3, 7:55 AM (boot A) | Nov 12 (never set up in the app) | Nov 30; Dec 2, 8:29 PM |
-| `$F2,0` probes | 5, 10 s apart, then stops | 5, 10 s apart | 1 |
-| WiFi module answer | none | none | `$F2,0,6E` ~0.3 s after the probe, repeated 5-9 times 0.5-1 s apart |
-| Startup (`$G2`, `$G1`, dump) | ~5 s after the first probe (Dec 3); ~45 s, after all 5 probes (Oct, Nov) | after all 5 probes | ~5 s after the probe |
-| Register 0x7E | 00 | 00 | 01 |
-| Commands accepted | **yes** (boot A, during priming) | not tested | yes |
+### 5.1 What the controller does at power-up
 
-Example, answered boot:
+| When | Controller | Notes |
+|---|---|---|
+| Power-up | Clock resets to 00:00, day 09 ("not set"). Settings and schedules survive. | The controller is silent for a while before its first frame. Seen: about 3 s to about 55 s (not understood; it depends on the boot). |
+| t0 | First `$G0`: priming (mode byte bit 0 set), ozone on. A second `$G0` follows about 1 s later. | From here until priming ends, the controller does **not** broadcast `$G0` on its own; every `$G0` is a reply to a poll. |
+| t0 + about 2 s | `$F2,0`: "is a WiFi module there?" | See 5.2. It only appears at boot and is never relayed to the cloud. |
+| t0 + about 5 to 7 s | `$G2` (clock, day 09 = not set), `$G1` (controller broadcast, purpose unknown), `$G0`. | `$G2` carries the time counting from power-up (for example 00:01:06). |
+| t0 + about 6 to 10 s | Register dump: seven `$A7` frames over about 2 s, 200-350 ms apart (0x32, 0x00, 0x32 in 10-byte pieces, 0x46, 0x5F, 0x78, 0xA0). Register 0x43 (counter) is up by 6. | Covers registers 0x00-0x1D, 0x32-0x4F, 0x46-0x5E, 0x5F-0x77, 0x78-0x95 and 0xA0-0xB3. The first block starts at 0x32: this is the controller's "I just rebooted" mark. |
+| t0 + about 4 to 5 min | Priming ends: mode byte bit 0 clears (about 3 min 45 s to 5 min; or earlier if RETURN is pressed). Ozone goes off. | Jet 1 low starts by itself at the end of priming. |
+| After priming | `$G0` broadcasts resume (every 1-5 s while a pump runs). Heater low about 35 s after the pump starts; high about 4.5 min later. | The heater runs only while a pump circulates. |
+
+Example (a boot with a WiFi module that answers):
 ```
 $G0,0,01,00,40,10,64,00,!,AA,55     controller: status, priming
 $F2,0,!,AA,55                       controller: WiFi module there?
 $F2,0,6E,!,AA,55                    WiFi module: yes (repeated 5-9 times)
 $G2,0,26,12,02,09,00,00,05,!,AA,55  controller: clock, not set (day 09)
-$G1,0,02,C0,51,!,AA,55              controller: identity
+$G1,0,02,C0,51,!,AA,55              controller broadcast, purpose unknown
 $A7,0,1E,32,...                     controller: register dump, 7 frames
 ```
-The dump covers registers 0x00-0x1D, 0x32-0x4F, 0x46-0x5E, 0x5F-0x77, 0x78-0x95 and 0xA0-0xB3 over about 2 s.
 
-- Priming (mode 01) lasts about 4 min, or until RETURN is pressed. Jet 1 low starts by itself about 1 s after it ends.
-- **Commands are accepted during priming** from about 8 s after power-up, with or without a WiFi module.
-- A power cycle resets the clock to 00:00, day 09. Settings and schedules survive it.
+### 5.2 The WiFi module and the `$F2` probe
+
+- **No WiFi module, or one that does not answer:** the controller sends 5 `$F2,0` probes, 10 s apart, then stops. Register 0x7E reads `00`. It still finishes its start-up (the dump comes about 5 s after the first probe in the December boots, about 45 s after the fifth in October and November).
+- **WiFi module answering:** one probe, then `$F2,0,6E` about 0.2-0.3 s later, repeated 5 to 9 times, 0.5-1 s apart. Register 0x7E reads `01`. The start-up frames follow about 5 s after the probe.
+- **A paired WiFi module with the app open** starts talking about 40 s after the dump: an `$A4` sweep (00, 0A, 14, 1E, then again from 00 through 28, 32, 3C, 46, 50, 5A; about 2 s apart), then `$G5`, `$G7`, `$G3`, `$G2` and `$G8` about every 30 s each.
+- **The ESP32 does not answer `$F2`.** The controller accepts commands without a WiFi module (Boot A), so we don't need to imitate one.
+
+### 5.3 What the ESP32 does
+
+The ESP32 on JP18 is powered by the spa, so it normally reboots with the spa (an ESP32 powered from elsewhere does not). Times are seconds after the ESP32 starts (the first frame arrives about 3 s after that in the December 28 boots).
+
+| When | ESP32 | Notes |
+|---|---|---|
+| +0 s | Starts and listens on the bus. | A log viewer connects 5-90 s later; the firmware stores its first 2 minutes of log and replays them (see Boot D). |
+| Until 10 s after the 5th `$F2` probe | **Sends nothing** (quiet start-up), so the controller boots uninterrupted. Counts the controller's `$F2` probes. | Fewer probes (a WiFi module answered): 12 s after the last one. No probe ever (ESP32-only restart): 20 s after the ESP32 starts. Hard limit 120 s. |
+| About +3 s | First frame heard ("Receiving frames from spa"), first Status update logged. | |
+| End of quiet start-up | `$G0,0`, then the settings reads, `$G7,0` (setpoint) and so on follow as usual. | While **Wait until priming finishes** is on, `$G0` is the only frame sent until priming ends plus 10 s. |
+| About +10 s | Hears the register dump: logs "Spa rebooted" and "Recd bootup register dump". | Needs the ESP32 to be up at that moment. |
+| After the quiet start-up | Reads the settings: 8 `$A4` reads (0x3C-0x8B), then every 10 min. | Skipped in Listen Only Mode and Learning Mode, held by Wait. |
+| 10 s after the reply to the first `$G0` (the set waits for `can_update_clock`, see 5.4) | First clock poll: `$G2,0`. The controller replies `$G2,0,<yy>,<mm>,<dd>,<dow>,<hh>,<mm>,<ss>`. If the reply shows the clock not set (day 09), 60 s or more off, or on the wrong day, the ESP32 sends the set-time command `$S6,1,D,<yy>,<mm>,<dd>,W,<dow>,T,<hh>,<mm>,<ss>` (example `$S6,1,D,26,12,28,W,0,T,17,02,01`; W is Monday = 0), and the controller answers with a `$G2` echo within about 0.2 s. | 12 s after a set, another `$G2,0` poll checks that it took (up to 3 tries). Then a poll every 5 min. Full command in 3.4, Set Date/Time. |
+| A probe long after the last one | The spa rebooted while the ESP32 stayed up: the quiet start-up begins again. | A probe more than 30 s after the previous one. |
+
+### 5.4 Do not set the date too early
+
+The set-time command (`$S6`, 3.4 Set Date/Time) is a write, and the controller ignores some writes while it is still starting up. On 2026-12-27, a clock set sent about 58 s after power-up, 2.5 s before the controller's own start-up dump, was ignored: no `$G2` echo, and the clock kept counting from power-up. The same set sent after priming (and a set at +8 s in Boot A, with no WiFi module) was accepted at once, with an echo within 0.2 s. So early writes are not reliable either way.
+
+Rules the firmware follows:
+- Do not set the clock until the **Clock Set Delay** (an HA number, seconds, default 60, saved in flash) has passed since priming ended (observed 2026-12-29: every boot where the clock was set before the heater's first start upset the top panel; boots where it was set afterwards, or by switching Sync on later, did not). The firmware keeps a flag `can_update_clock`: false from an ESP32 boot and at every spa reboot, true once the Clock Set Delay has passed since priming ended (counted from the first status frame without priming after an ESP32-only restart). On 2026-12-29 a boot where the clock was set 18 s after the heater started still failed, so the delay is now a setting for testing. Clock polls (reads) still run while it is false.
+- Never set the clock from the spa's own start-up announcement: only a reply to our own `$G2,0` poll counts.
+- Quiet start-up: the ESP32 sends nothing at all until 10 s after the controller's 5th `$F2` probe, so the controller finishes its own boot uninterrupted. Then one `$G0,0`, then the clock poll 10 s after its reply.
+
+Whether a clock set during priming contributes to the Heater Overheat seen after some reboots is not settled (5.5, Boot D).
+
+### 5.5 Test records
 
 Boot A (2026-12-03, 7:55 AM, WiFi module unplugged) settled the main question: **the controller accepts our commands without a WiFi module.** Clock set, Light on/off (~170 ms) and setpoint 101/102 °F were all accepted during priming. We don't need to imitate the WiFi module's `$F2` answer. (Our own `$F2,0,6E` answers were ignored on Nov 30, but that was with the old U094 transceiver and was never retried.)
 
@@ -799,11 +838,11 @@ Boot C (2026-12-03, 1:24 PM, WiFi module paired and online, app open on the phon
 | 13:24:19.751 | 0 | `$F2,0` | the only probe |
 | 13:24:19.931 | +0.18 | `$F2,0,6E` | WiFi module's first answer; 4 more at 21.06, 21.99, 23.00, 24.03 (5 answers, ~1.0 s apart) |
 | 13:24:24.756 | +5.0 | `$G2,0,26,12,03,09,00,01,06` | clock not set (day 09); time reads 00:01:06 |
-| 13:24:24.976 | +5.2 | `$G1,0,02,C0,51` | identity |
+| 13:24:24.976 | +5.2 | `$G1,0,02,C0,51` | controller broadcast, purpose unknown |
 | 13:24:24.983 | +5.2 | `$G0,0,01,...` | status |
 | 13:24:25.361-27.116 | +5.6 to +7.4 | `$A7` dump, 7 frames | 0x32, 0x00, 0x32 (10 regs), 0x46, 0x5F, 0x78, 0xA0; 200-350 ms apart. Boot counter 0x43 = F4 (was EE: +6). 0x7E = 01 |
 | 13:24:27.313 | +7.6 | `$G0,0,01,...` | status |
-| 13:24:45.595 | +25.8 | ESP32 `$S6` | clock sync 20 s after the dump, as designed; `$G2` echo 10 ms later |
+| 13:24:45.595 | +25.8 | ESP32 `$S6` | clock sync 20 s after the dump (the design then; replaced 2026-12-28, see 6. Polling); `$G2` echo 10 ms later |
 | 13:25:04.129 | +44.4 | `$A4,0,0A,00` | **first frame from the WiFi module/app after boot** (39 s after the dump) |
 | 13:25:04-13:25:46 | | `$A4` sweep | 00, 0A, 14, 1E, then restarted at 00 and went on through 28, 32, 3C, 46, 50, 5A (14 reads, ~2 s apart, mixed with `$G5`/`$G7`/`$G3`). It stopped at 0x5A, not 0xB4 |
 | from 13:25:35 | | `$G5`, `$G7`, `$G3`, `$G2`, `$G8` | repeating, each about every 30 s while the app stays open |
@@ -814,6 +853,28 @@ Also seen in boot C:
 - Opening the app's General Info screen sent no new frames; the app kept its normal `$G5`/`$G7`/`$G3`/`$G2`/`$G8` cycle.
 - All `$G3` and `$G5` replies were `00` (°F).
 
+#### Boot D (2026-12-27 and 28): power-cycles with our ESP32 on JP18
+
+The ESP32 is powered through JP18, so a spa power-cycle also reboots the ESP32. Times from the ESP32 log and Home Assistant history (America/Denver); "+s" is seconds after the spa powered up, taken from the spa's own clock, which counts from 00:00 at power-up and shows day 09 until set.
+
+| | Boot at 8:02 PM | Boot at 10:33 PM | Boot at 10:45 PM |
+|---|---|---|---|
+| Sync Spa Clock | on | on | off |
+| Wait until priming finishes | off | off (switched on 44 s earlier; the ESP32 reboot lost it, see below) | off |
+| Clock set sent | at 8:02:33 (+58 s, during priming) and 8:07:09 | not seen (the ESP32's first ~30 s is not in the log); the spa clock read correct at 10:38 PM, so it was almost certainly set | no |
+| Did the set take | the first no, the second yes | yes (inferred) | n/a (clock stayed at power-up time) |
+| Pump after priming | none | none | Jet 1 low from the start of heating |
+| Result | Heater Overheat 8:11:45 PM | Heater Overheat 10:42:09 PM | no overheat |
+
+Timeline of the 8:02 PM boot, measured on the spa's clock: power-up +0 s (8:01:36); the ESP32 is up at about +28 s (8:02:04); the spa's first frame, a `$G2` "not set", at about +55 s; priming starts, the register dump runs and `$F2` is asked at +60 to +62 s; priming ends at +5 min (8:06:37); Heater low starts 35 s after priming ends; high starts 265 s later (8:11:37); the overheat latches 8 s after that (mode byte bit 1, 0x02, set: first `16`, then `03` with the priming bit also set; heater off, no pump). The 10:33 PM boot ran the same sequence (priming end 10:37:01, low 10:37:36, high 10:42:01, overheat 10:42:09). Recirculation Failure ("no pump for 60 s") fired about 1 min after priming ended in both.
+
+What we know and what we guess:
+- **Seen:** a clock set sent while the controller is still starting up is ignored. At 8:02 PM there was no `$G2` echo, and the clock read 00:02:00 "not set" a minute later, counting from power-up. A set after priming (8:07:09 PM, 8:14 AM) took at once with an echo within 0.2 s.
+- **Seen:** the three boots above; overheat came only in the two where the heater reached high with no pump running. A set at 8:14 AM, while a filter cycle already had the pump on and the heater ran high, did nothing bad.
+- **Guess:** whether the clock set is involved in the overheat at all. The only boot without a clock set was also the only one with the pump running; it is one boot. Repeat tests are pending.
+- **Seen:** the ESP32 log capture misses the first 25-30 s after an ESP32 reboot (the `esphome logs` loop needs that long to reconnect). The firmware now keeps a boot record of its first 2 minutes (every INFO and WARN line it logged, plus routine reads, held frames and mode byte changes, each stamped with seconds since power-up) and prints it once when a log client connects. First connections after a reboot were seen at 5 to 90 s.
+- **Seen:** the "Wait until priming finishes" switch, turned on 44 s before the 10:33 PM power-cycle, was back OFF afterwards (HA history). **Guess:** ESPHome writes a changed value to flash after a delay (about a minute by default), so a change made just before a power-cut is lost.
+
 Still open:
 - Paired WiFi module with its WiFi down.
 - Why the startup timing differed between Nov and Dec with no WiFi module answering.
@@ -823,17 +884,81 @@ Still open:
 
 
 
+### 5.6 Clock-set tests (2026-12-28 on)
+
+Question: does setting the clock after a spa boot make the top panel come up wrong? Failure = most panel buttons send the Jet 1 key and the display shows Celsius. Registers (0x00-0x1D, 0xCA-0x108) read normal during a failure. Times are Mountain. "Delay" = the rule in force when the clock was set (5.4). One row per spa boot; add rows as tests are run.
+
+| Date, boot | Wait | Sync | Delay rule | Priming ended | Heater Low | Clock set | Panel |
+|---|---|---|---|---|---|---|---|
+| Dec 28 21:33 | on | on | 10 s after the Wait release | 21:37:13 | 21:37:49 | 21:37:24 | **bad** |
+| Dec 28 21:44 | off | off | none (not set at boot) | 21:44:59 | 21:45:35 | none; Sync switched on at 21:51:14 (heater High) | good |
+| Dec 28 21:54 | on | on | 10 s after the Wait release | 21:54:37 | 21:55:13 | 21:55:28 | good |
+| Dec 28 22:32 | on | on | heater started + 15 s | 22:32:41 | 22:33:07 | 22:33:25 | **bad** |
+| Dec 29 07:15 | on | on | Clock Set Delay 120 s | 07:15:15 | not noted | 07:17:17 | not reported |
+| Dec 29 07:25 | on | on | Clock Set Delay 300 s | 07:25:19 | 07:25:55 (High 07:30:21) | 07:30:21 | good |
+| Dec 29 07:38 | on | on | Clock Set Delay 300 s | 07:38:42 | 07:39:18 (High 07:43:44) | 07:43:44 | fine after boot; **failed about 07:51** (7 min after the set, nothing in the ESP32 log at that time; one `$A4` read at 0x50 got no reply at 07:39:25; the ESP32's 10-min settings read ran at 07:49:24-26) |
+| Dec 29 07:52 | on | on | Clock Set Delay 300 s | 07:52:58 | 07:53:34 | 07:58:00 | **failed** (time not noted yet); the ESP32's first register load had a corrupt frame (07:53:41) and one read with no reply (0x6E) |
+| Dec 29 08:07 | on | on | Clock Set Delay 600 s | 08:07:58 | 08:08:26 | 08:17:53 | **failed** at 08:16:50 (Tim, confirmed), 1 min before the set; panel clock still wrong; register load 8 of 8, no corrupt frame |
+| Dec 29 08:23 | on | on, Simulate WiFi Module on | Delay 300 s | 08:23:41 | 08:24:17 | none yet | **failed** about 1.5 min after power-up (Jet 1 cycling from 08:25:19); controller sent only 1 probe (answered), then stopped probing |
+| Dec 29 08:28 | on | off, then on at 08:40 | Delay 30 s | - | 08:29:28 | 08:40:23 | good (checked 08:59); Register Load On |
+| Dec 29 09:11 | on | on, Simulate on, first clock poll held until the delay | Delay 300 s | 09:11:55 | - | 09:16:58 | **failed** at 09:16:11, before any clock frame |
+| Dec 29 09:24 | on | off, Simulate off, Register Load On | - | - | - | none | **failed** about 9:25; the ESP32's first register load ran 09:25:14 to 09:25:16 |
+| Dec 29 09:37 | on | off, Simulate off, Register Load Off (no register load ran until 10:00) | Delay 300 s | - | 09:52:25 | none | good, panel fine for an hour untouched (Tim 10:38) |
+| Dec 29 10:42 | on | off, Simulate off, Register Load Off | Delay 300 s | 10:46:26 | - | none | good (Tim 10:53) |
+| Dec 29 10:54 | on (spa-only reboot, ESP32 kept running) | off, Simulate off, Register Load Off (no load ran) | Delay 300 s | ~10:54 | - | none | good (Tim 12:00) |
+| Dec 29 12:04 | on | off, Simulate off, Register Load Off | Delay 300 s | 12:04:36 | - | none | good (Tim 12:14) |
+| Dec 29 13:27 | on | off, Simulate off, Register Load Off | Delay 300 s | - | - | none | good (Tim 13:53). Boots at 12:51, 12:58 (two) and 13:19 were not proper tests and are left out |
+
+Reading so far: the order "after the heater started" did not prevent a failure (22:32). Two boots with the same 300 s delay gave opposite results (07:25 good, 07:38 bad) although the set landed 0.6 s after heater High in both, so the set's timing does not explain the difference. The 07:38 boot was fine for 12 min after power-up and for 7 min after the set, then failed with no change in any `$G0` field, so a failure is not tied to the set itself. Dec 29 08:07: the panel failed before the clock set (about 9 min after power-up, set came at 10 min), so the set is not the cause, and this boot had a clean register load, so a lost read is not needed either. Both failures with a known time came 9 to 12 min after the spa powered up. Open: what happens at about +10 min (the ESP32's first 10-minute settings read comes 2 min earlier), whether boots with Sync off or in Listen Only ever fail, and exactly when each failure starts.
+
 ## 6. Polling
 
-| Command | Send                               | Why                                                          |
-| ------- | ---------------------------------- | ------------------------------------------------------------ |
-| $G2     | Every 5 min                        | Get clock to check the time is right. If not, sets it to match HA |
-| `$G0,0` | Every 5 seconds if no $G0 received | The spa is often silent, while in Silent Mode, and in between Energy Intervals. This is sent to get status, temp and other sensors and avoid stale HA entities |
-|         |                                    |                                                              |
+| Command | Send | Why |
+| ------- | ---- | --- |
+| `$G0,0` | After 5 s without a status frame; once every 60 s whatever else arrived; after every command | The spa is often silent, while in Silent Mode, and in between Energy Intervals. Gets status, temperature and the other sensors and avoids stale HA entities. While **Wait until priming finishes** holds the ESP32 back, `$G0` is the only frame sent |
+| `$G7,0` | Every 60 s | Setpoint |
+| `$G2,0` | First poll `clock_after_g0_s` (10 s) after the spa's reply to the first status poll (see 5.3 quiet start-up). After that 5 min after the last poll (`clock_poll_s`). Also 12 s after any clock set (`clock_verify_s`), and 2 s after Sync Spa Clock is switched on | Clock check. The clock is set (`$S6`) only if the reply to one of these polls shows the spa clock not set (day 09), 60 s or more out (`clock_drift_s`), or on the wrong day. A `$G2` the spa sends on its own (boot announcement, echo of a set) is never acted on. If a set did not take, the 12 s poll sets it again (3 tries, then it tries again after 2 min). With Wait on, the poll is held until priming ends plus `prime_wait_s` |
+| `$A4` reads, 0x3C-0x8B (8 reads) | 15 s after start-up and every 10 min | Settings (see 6.5) |
 
 
+### Where each piece of data comes from (summary, 2026-12-30)
 
+Many items are on more than one list.
 
+**1. Announcements (the controller sends them unasked)**
+
+| Frame | Gives | When |
+|---|---|---|
+| `$G0` | Status: priming, Serenity, overheat, Jet 1 off/low/high, Jet 2, light, ozone, heater (low/high), at target, water temperature, filter cycle running | Every 1-5 s while a pump runs; right after any change or command |
+| `$G2` | Spa clock (date, time, day of week; day 09 = not set) | Once at boot, right after a clock set |
+| `$G1` | Controller broadcast, purpose unknown | At boot |
+| `$A7` | The new value of any register that changed: setpoint, heat mode, units, timeouts, Serenity minutes, Silent Time days, 12/24 h, rotate view, language, panel locks, filter and No Heat Time **days**, register 0x95 (menu opened), WiFi module present (0x7E) | When a setting changes, from the panel, the app or us |
+| `$H6` | Setpoint acknowledged | After a setpoint change |
+| `$F2,0` | "WiFi module there?" | At boot, 5 times 10 s apart |
+
+**2. The boot dump (`$A7`, seven frames, once per spa boot)**
+
+Registers 0x00-0xB3 with gaps (seen in the log as 0x00-0x1D, 0x32-0x3B, 0xA0-0xB3 blocks plus per-register announcements for 0x46 on). That covers almost every setting: the timeouts (0x46-0x49), Serenity minutes, Silent Time, Energy Interval, clock format, heat mode, setpoint, filter cycles 1-4, units, rotate view, language, panel lock, No Heat Time, the date at 0x96-0x98 and the unknown blocks. It does not carry the live state (that is `$G0`) or the water temperature.
+
+**3. `$G0` status (the only source of live state)**
+
+Priming, Serenity, overheat, Jet 1 state, Jet 2, light, ozone, heater low/high, at target, water temperature, filter cycle running. Registers hold settings, not live state.
+
+**4. Specific queries**
+
+| Query | Gives |
+|---|---|
+| `$G0,0` | The same status as above, on demand (also the only way to get it during priming) |
+| `$G2,0` | Spa clock |
+| `$G3,0` | Unknown (always `00`) |
+| `$G5,0` | Temperature units |
+| `$G7,0` | Setpoint |
+| `$G8,0` | Heat mode (not used by the ESP32) |
+| `$G9,0,<group>` | Filter cycles, two per request (not used by the ESP32) |
+
+**5. Register read (`$A4,0,0A,<start>`, 10 registers per read)**
+
+Any register 0x00-0xFF. The ESP32 reads 0x3C-0x8B (8 reads) at start-up and every 10 min, which gives settings, filter and Silent/No Heat schedules, locks, the WiFi option timer and register 0x7E. Only a read shows, for instance, a filter-cycle **time or length** or a Silent Time change made at the panel (the spa announces only the days register). Not in any other list: unknown blocks outside the boot dump, such as 0xB4-0xFF, and the counter at 0x43 between boots.
 
 ## 7. Still unknown
 
@@ -863,7 +988,7 @@ Still open:
 - **Wait until priming finishes to transmit (switch, default off):** when on, only `$G0` status polls go out until the `$G0` mode bit 0 (priming) is clear and `prime_wait_s` (10 s) has passed. Settings reads, the `$G7`/`$G2` polls, the clock set and HA commands wait (commands are dropped with a log line). Until the first `$G0` arrives the state is unknown, so it holds too.
 - **Poll, don't imitate the WiFi module.** The ESP32 sends `$G0,0` every 5 s when no status arrived, `$G7,0` once a minute and `$G2,0` every 5 minutes (all set at the top of the YAML). We don't answer `$F2` ourselves: a missed boot (ESP32 down, or starting late) would lose it, and boot A showed it isn't needed.
 - **The ESP32 is powered from the spa (JP18, see 2.2)**, so it may miss the boot dump. Nothing may depend on catching it:
-  - Clock: with Sync Spa Clock on, set when the ESP32 starts, when `$G2` shows day 09, and at an hourly check if it has drifted.
+  - Clock: with Sync Spa Clock on, a `$G2` poll 10 s after the first status reply of the start-up, then every 5 min; the clock is set only when the reply shows it not set, 60 s or more out, or on another day (see Set Date/Time).
   - Status: polling.
   - Settings: read with `$A4` 15 s after start-up and every 10 min (see "Periodic settings check").
   - Only one `$A4` read is ever outstanding (the reply carries no address): the next goes out after the reply or a 1 s timeout, and stray replies are dropped.
@@ -902,7 +1027,7 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
 ### 6.3 Learning Mode and cycle accessories (2026-12-14)
 
 - **Panel presses on JP18:** a key pressed on the spa's own panel sends nothing on JP18. The only visible effect is the `$G0` status change (and `$A7` for settings). `$A0,0,<key>` is what the ESP32 or the app sends *to* the controller. So Learning Mode shows the effect of a press, not the press itself; the Learn Note (typed by hand) labels it.
-- **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), then per changed field `LEARN MODE: Noticed change in $G0 status, field N changed from a to b. Bits changed: 0xNN` (reply to its own request) or `LEARN MODE: Received message: <type>, ...` (sent by the spa itself); other frame types the same way, `$A7` compared per register, `$G2` not at all. A Learn Note recalls what changed last time. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
+- **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), first `Status format is: <type>,<constant>,<F1>,...,<F6>   Ex: "$G0,0,00,01,00,10,64,00"`, then the first frame as `Recd Status Msg: $G0,0,...` (trailer removed), and after that each changed frame, then per changed field `Change in $G0 status: Field N changed from a to b. Bits changed: 0xNN`; other frame types the same way, `$A7` frames are stored by register address and logged as `Recd $A7 Msg: ...` followed by `Change in $A7 announcement: Reg 0xNN changed from a to b. Bits changed: 0xNN` for each register that differs from its last stored value (a register seen for the first time is stored without a change line), `$G2` not at all. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
 - **Jet 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` F2, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Jet 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
 
 ### 6.4 Registers 0x43 and 0x7E: what we know (2026-12-15)
@@ -934,7 +1059,7 @@ The firmware re-reads the spa's settings block on a timer. The interval is the s
 - **Start-up needs a fill.** After a boot the ESP32 knows no setting until it has read them, and the number, date-time and schedule entities are built from that copy.
 - **Panel schedule changes can take up to one interval to appear.** A separate re-read 20 s after a days announcement existed until 2026-12-15 and was removed (owner: schedules rarely change, not worth the extra reads). Changes made from HA appear within about 1 s because every write is read back about 1 s later.
 - **One read at a time.** The `$A4` reply carries no address, so a read goes out only after the previous reply or `read_timeout_ms`. Overlapping reads gave bogus values on 2026-12-08.
-- **Fallback.** If `$A4` never answers, the firmware reads `$G8` and `$G9,0,1|2` instead.
+- **No fallback** (removed 2026-12-29, Tim): `$A4` has been reliable, so the firmware never falls back to `$G8` or `$G9`.
 - **Trade-off.** A shorter interval shows panel schedule edits sooner but adds bus traffic; a longer one does the opposite. 10 min was chosen as the compromise and kept on 2026-12-15 (hourly was considered).
 - **History.** On 2026-12-14 the owner asked to merge the earlier 5 min and 30 min reads into this single 10 min read. The full 256-register read is done once a day by the 6 AM `regwatch` cron, for the development period.
 
@@ -971,7 +1096,7 @@ does:") above each entity in `esphome-neo-core.yaml`.
 | Device timeouts (no entity yet) | Auto-off for pump high/low and light | 0x46-0x49, `$T3` |
 | Light, Jet 1, Jet 2 | Panel keys | `$A0` |
 | Change Filter Now (button), Filter Last Changed (config date), Filter Change Frequency (days, default 180), Filter Change Required (problem sensor) | Filter change reminder, kept in the ESP32 only | ESP only |
-| Learning Mode, Learn Note | Sends status requests only; logs what changed (see "Learning Mode") | `$G0`, `$G7` |
+| Learning Mode | Sends status requests only; logs what changed (see "Learning Mode") | `$G0`, `$G7` |
 | Enable Hot Tub Control | Master switch: off = send nothing | ESP only |
 | Sync Spa Clock (switch) | Keep the spa clock set from HA (see Set Date/Time) | `$S6` |
 | Log Level, Restart ESP32 | ESP32 only | |
@@ -981,9 +1106,9 @@ does:") above each entity in `esphome-neo-core.yaml`.
 Different spas report things in different places. Use this to fill in `pump1_*` and `pump2_*` (and to add something else).
 
 1. **Panel key code.** The code the panel sends for a button. Known on the tested tub: `0x07` light, `0x00` pump 1 (Jet 1; one key steps off -> low -> high -> off), `0x08` the Option output (pump 2 here). Another tub may use other codes (a blower, a waterfall, a second two-speed pump; one owner reports `0x01` for a real second pump).
-2. **Status field and bitmask.** Where the spa says whether it is on. Turn on Learning Mode (Configuration section in Home Assistant): the ESP32 then sends no commands (only status requests) and logs each status change. Type what you are doing in Learn Note (for example "pump 2"), press the panel button, and read the log:
-   `LEARN MODE: Noticed change in $G0 status, field 2 changed from 00 to 01. Bits changed: 0x01`
-   That means F2, bit 0x01. Press again for the next step: "field 2 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). The "field" number in the log is the F number, as in 3.1 and the `$G0` tables (the type is not numbered, F0 is the constant `0`, `<mode>` is F1, `<pumps>` F2, `<acc>` F3, `<heat>` F4, `<temp>` F5, `<filter>` F6), and it is the value for `pumpN_status_field`. On the tested tub: F2 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; F3 bit 0x80 = light, 0x40 = ozone; F4 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
+2. **Status field and bitmask.** Where the spa says whether it is on. Turn on Learning Mode (Configuration section in Home Assistant): the ESP32 then sends no commands (only status requests) and logs each status change. Press the panel button and read the log:
+   `Change in $G0 status: Field 2 changed from 00 to 01. Bits changed: 0x01`
+   That means F2, bit 0x01. Press again for the next step: "Field 2 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). The "field" number in the log is the F number, as in 3.1 and the `$G0` tables (the type is not numbered, F0 is the constant `0`, `<mode>` is F1, `<pumps>` F2, `<acc>` F3, `<heat>` F4, `<temp>` F5, `<filter>` F6), and it is the value for `pumpN_status_field`. On the tested tub: F2 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; F3 bit 0x80 = light, 0x40 = ozone; F4 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
 3. **Toggle or cycle.** A *toggle* (a light, an option output, a one-speed pump): the key flips it on and off. Use a plain template switch whose state is the status bit, like "Jet 2" and "Light" in `esphome-neo-core.yaml`:
    ```yaml
    switch:
@@ -1012,3 +1137,17 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
 - **Special Temp** (one-time boost to 105 or 106 °F from the panel menu, then back to the normal setpoint): so far it can only be set on the panel. Setting it sends nothing on the bus, `$S3` above 104 is silently ignored (105 and 108 tried, no `$A7`), and full reads of 0x00-0xFF with it on showed no change (2026-12-04). Still to check: whether a boost really heats past 104 (start one with the water near 104 and watch the water temperature and heater bits), and whether the boost target is in registers above 0xFF. It appears this is not settable from the ESP32.
 - Raw writes to the setpoint (0x5E) and heat mode (0x5D): untested. `$S3`/`$S4` are used instead; a raw setpoint write probably skips the 104 °F limit, so don't try it on a tub in use.
 - Other tubs: another owner reports pump 2 = key `01` + `<pumps>` bit 2 (0x04); the firmware now takes these as `pump2_panel_button`, `pump2_status_field`, `pump2_status_bitmask`. Waiting for that owner to confirm it works.
+
+### 6.11 Theory: `$G1` is a hardware map (2026-12-29, not confirmed)
+
+`$G1,0,02,C0,51` is a controller broadcast sent once at boot, purpose unknown. It is not ASCII (`C0` is not printable) and not BCD (`C` is not a decimal digit). Theory: the three bytes are capability masks for the next `$G0` bytes, listing which bits exist on this build.
+
+| `$G1` byte | Seen (this tub / old board) | Compared with `$G0` | Reading |
+|---|---|---|---|
+| F1 | `02` / `06` | `<pumps>` (F2): `0x01` recirculation, `0x02` Jet 1, `0x04` = the second-pump bit another owner reports | This tub has Jet 1 only. The old board also had a second pump. |
+| F2 | `C0` / `C0` | `<acc>` (F3): `0x80` light, `0x40` ozone generator | Light and ozone fitted. `C0` is exactly those two bits. |
+| F3 | `51` / `80` | `<heat>` (F4): known bits `D1` = `0x80` heater full power, `0x40` heater going to full power, `0x10` unknown, `0x01` Option output (Jet 2 here) | `51` and `80` are both subsets of `D1`. |
+
+Does not fit cleanly: `51` leaves out `0x80`, which does occur in `$G0`; the mode byte (F1 of `$G0`) has no matching `$G1` byte; and with only two boards seen, a coincidence is possible.
+
+Ways to test: get `$G1` from other owners (a real second pump should show `06`, no ozone should change `C0`); log the `$G1` masks next to the `$G0` bits seen set, and check that no `$G0` bit is ever set outside its mask.

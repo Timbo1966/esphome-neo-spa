@@ -54,3 +54,5 @@ G: if the ESP32 flaps an alarm on and off at each bus gap, Critical would send "
 3. **Filter Cycle Failure false positive when the clocks differ.** **Suggestion:** a 3 min slack at the window edges, or use the spa's clock.
 4. **Unknown Status Bits is noisy and a diagnostic, not a fault.** **Suggestion:** mark the known bits (field 4 0x10/0x20, mode 0x04) as known; keep the alarm for new values only.
 5. **Critical Alert2 has no delay and repeats each flap.** **Suggestion:** a 20 s delay on Critical, so a bus gap can't send clear and fire again.
+
+> **2026-12-28 (Tim):** Heating Without Pump was removed (check, sensor, alert, logs and settings): the spa handles overheat on its own. Heater Overheat remains the Critical alarm.

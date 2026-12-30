@@ -7,7 +7,7 @@
 # Framing: 9600 8N1, $<TYPE>,<fields>,!,AA,55<CR>  (AA,55 is constant)
 #
 # Logging: the firmware is built with DEBUG compiled in and starts at INFO (log_level below).
-#   INFO  only changes:  RX: Status update: Temp changed to 103.0F / TX: Setting temperature to 104 F
+#   INFO  only changes:  Status update: Temp is 103.0F ($G0,...) / Setting temperature to 104F ($S3,...)
 #   DEBUG one line per frame: raw frame | decoded text (what changed), polls and reads too.
 # Change the level at run time with the "Log Level" select in Home Assistant; it is remembered across reboots.
 # Nothing here is stored by Home Assistant: logs are only streamed to whoever is watching.
@@ -23,11 +23,20 @@ substitutions:
   settings_read_s: "600"   # read all settings, 0x3C-0x8B ($A4, 8 reads); also 15 s after start-up
   read_timeout_ms: "1000"  # give up on a register read reply after this (replies seen: 40-400 ms)
   startup_read_s:  "15"    # first full read, this long after the ESP32 starts
-  cmd_gap_ms:      "300"   # wait this long after a command before sending the next frame
+  cmd_gap_ms:      "600"   # wait this long after a command before sending the next frame (doubled 2026-12-29, Tim)
+  tx_idle_ms:      "20"    # the bus must have been idle this long before we transmit (doubled from 10 ms, 2026-12-29, Tim)
+  tx_gap_ms:       "300"   # minimum gap between two of our frames (doubled from 150 ms, 2026-12-29, Tim)
+  rx_partial_ms:   "100"   # a received frame cut off with no CR is dropped after this long (doubled from 50 ms, 2026-12-29, Tim)
   bus_offline_s:   "30"    # Bus Active turns off after this long with no frames; the spa's
                            # live values then show "unknown" in HA instead of going stale
-  clock_check_s:   "3600"  # compare the spa clock with HA's time; reset it if it drifted
-  clock_drift_s:   "60"    # ...by at least this much
+  clock_drift_s:   "60"    # Sync Spa Clock: set the clock when a $G2 reply shows it is out by at least this much (or on another day, or not set)
+  boot_probes: "5"          # the controller asks "WiFi module there?" ($F2) this many times, 10 s apart, when no WiFi module answers
+  boot_quiet_after_s: "10"  # quiet start-up: the ESP32 sends nothing until this long after the last probe
+  boot_quiet_noprobe_s: "20" # ...or this long after the ESP32 starts if no probe is ever seen (ESP32-only restart, spa already running)
+  boot_quiet_max_s: "120"   # hard limit for the quiet start-up
+  clock_set_delay_default_s: "60" # Clock Set Delay before you set it (HA remembers your value): seconds after priming ends before the clock may be set
+  clock_after_g0_s: "10"    # the first clock check comes this long after the spa's reply to the first status poll
+  clock_verify_s:  "12"    # after a clock set, ask again this long later and set again if it did not take (3 tries)
 
   # ---- timing and thresholds (every tunable lives in this block) ----
   key_check_ms:    "6000"  # Commands Ignored: check a pump/Light key press this long after the LAST press
@@ -42,15 +51,13 @@ substitutions:
   learn_ignore_masks: "0x00,0x00,0x00,0x40,0xC0,0xFF,0xFF"
   write_verify_delay_ms: "1000"     # read back a write this long after it was sent
   unknown_bits_s:  "300"   # Unknown Status Bits stays on this long after an undocumented bit was last seen (long enough for the phone alert)
-  heater_no_pump_s: "60"   # Heating Without Pump: heater on this long with no pump running
   recirc_fail_s:   "60"    # Recirculation Failure: no pump this long after priming ended, or during a filter cycle / Energy Interval run
   freeze_warn_f:  "55"     # Freeze Warning turns on when the water reads below this (degrees F)
   freeze_clear_f: "57"     # ... and off again at or above this (a little higher, so it does not flap)
   high_water_temp_f:      "106"    # High Water Temperature turns on when the water reads above this (degrees F); off again at 1 F below
   # ---- Hot Tub Alarm: which alarms count (true = included) ----
-  # Critical: Heater Overheat, Heating Without Pump, Freeze Warning, High Water Temperature.  Reminder (lowest): Filter Change Required.  Warning: the others.
+  # Critical: Heater Overheat, Freeze Warning, High Water Temperature.  Reminder (lowest): Filter Change Required.  Warning: the others.
   alarm_include_heater_overheat: "true"
-  alarm_include_heating_no_pump: "true"
   alarm_include_freeze:          "true"
   alarm_include_high_water_temp:         "true"
   alarm_include_not_responding:  "true"   # "Spa Offline": the spa sent nothing for bus_offline_s (30 s); in Listen Only Mode see listen_slack_s
@@ -98,7 +105,7 @@ esphome:
         - logger.log:
             level: INFO
             tag: spa
-            format: "NEO spa firmware started"
+            format: "ESP32 booting up with Neo 1500/2100 spa controller interface https://github.com/Timbo1966/esphome-neo-spa"
     # Listen Only Mode (saved in flash): say so at boot. WARN when on so it shows at every log level.
     - priority: -90
       then:
@@ -108,6 +115,10 @@ esphome:
             if (!id(units_known)) ESP_LOGI("spa", "Units not learned yet: assuming Fahrenheit until the spa's units register is seen");
             if (id(learn_on)) ESP_LOGW("spa", "Learning Mode is ON: commands are ignored (status polling only)%s", id(listen_only) ? "; Listen Only Mode overrides it, nothing is sent" : "");
             else ESP_LOGI("spa", "Learning Mode is OFF");
+            ESP_LOGI("spa", "Wait for priming: %s", id(prime_wait_enabled) ? "On" : "Off");
+            ESP_LOGI("spa", "Clock sync: %s", id(clock_sync_enabled) ? "On" : "Off");
+            ESP_LOGI("spa", "Simulate WiFi module: %s", id(simulate_module) ? "On" : "Off");
+            ESP_LOGI("spa", "Register load: %s", id(auto_reads_enabled) ? "On" : "Off (no scheduled settings reads)");
     # After everything is set up: apply the Log Level remembered from before the reboot.
     - priority: -100
       then:
@@ -121,7 +132,7 @@ esphome:
               logger::global_logger->set_log_level(levels[*idx]);
               // INFO (owner, 2026-12-16), so hidden when the level is WARN or ERROR. The select is saved in flash (restore_value), so this is the
               // level from before the reboot, or the log_level default on the first boot after a flash.
-              ESP_LOGI("spa", "Log level at boot: %s (saved setting, or the log_level default if none was saved)", names[*idx]);
+              ESP_LOGI("spa", "Log level: %s", names[*idx]);
             }
 
 esp32:
@@ -154,8 +165,21 @@ api:
   # Logs streamed over the API start only after the ESP32 has booted, so the boot line above is easy to miss:
   # say the level again whenever a client (HA, the ESPHome log viewer, the capture script) connects.
   on_client_connected:
+    # A viewer subscribes to the log a moment after it connects, so wait before printing or it misses these lines.
+    - delay: 3s
     - lambda: |-
-        ESP_LOGI("spa", "Log level now: %s", std::string(id(log_level_select).current_option()).c_str());
+        // Several viewers often connect within seconds of each other (the log window, the capture, HA) and every viewer
+        // already sees what any of them triggers, so print once per 6 s (a longer gap hid the record from a log window that connected 15 s after HA did, 2026-12-28).
+        static uint32_t last_print = 0;
+        if (last_print != 0 && millis() - last_print < 6000UL) return;
+        last_print = millis();
+        // Boot record: the log capture misses the first 25-30 s after a reboot, so replay what happened since power-up.
+        // Only in the first 10 minutes of uptime, so a later reconnect does not repeat it.
+        if (millis() < 600000UL && !id(boot_notes).empty()) {
+          ESP_LOGI("spa", "Stored boot record, %d events in the first 2 min (ESP32 up %.1f s now), times are seconds since power-up:",
+                   (int) id(boot_notes).size(), millis() / 1000.0);
+          for (const auto &n : id(boot_notes)) ESP_LOGI("spa", "  BOOT %s", n.c_str());
+        }
   actions:
     # Diagnostics: send any frame, e.g. frame "$G8,0" (",!,AA,55" is added).
     - action: send_frame
@@ -237,6 +261,19 @@ time:
 logger:
   level: DEBUG              # most detail that can be turned on at run time
   initial_level: ${log_level}
+  # Boot record: keep every INFO/WARN line of ours from the first 2 minutes, to replay to the first viewer that connects
+  # (nobody is connected during the ESP32's first 5-90 s). The replay's own lines are skipped.
+  on_message:
+    - level: INFO
+      then:
+        - lambda: |-
+            if (millis() > 120000UL || level > ESPHOME_LOG_LEVEL_INFO) return;
+            if (strcmp(tag, "spa") != 0 && strcmp(tag, "learn") != 0) return;
+            // the callback gets the whole line, "[I][spa:942]: text": keep only the text
+            const char *txt = strstr(message, "]: ");
+            txt = txt ? txt + 3 : message;
+            if (strncmp(txt, "Stored boot record", 18) == 0 || strncmp(txt, "  BOOT", 6) == 0 || strncmp(txt, "Log level now", 13) == 0) return;
+            neo_note(id(boot_notes), millis(), std::string(level == ESPHOME_LOG_LEVEL_WARN ? "WARN " : "") + txt);
   logs:
     # ESPHome's own "sending state" lines for every entity update
     sensor:         WARN
@@ -252,6 +289,7 @@ uart:
   tx_pin: ${rs485_tx}
   flow_control_pin: ${rs485_en}
   baud_rate: 9600
+  rx_buffer_size: 512   # doubled from the default 256 bytes (2026-12-29, Tim)
 
 packages:
   pipe_freeze: !include
@@ -310,6 +348,11 @@ globals:
     restore_value: no
     initial_value: '0'
   - id: tx_queue
+    type: std::vector<std::string>
+    restore_value: no
+  # Boot record: what the ESP32 did and saw in its first 2 minutes (see neo_note in neo_frame_text.h). The log capture
+  # needs 25-30 s to reconnect after the ESP32 reboots, so these lines are printed again when a log client connects.
+  - id: boot_notes
     type: std::vector<std::string>
     restore_value: no
   # Always read after a write: registers a write should have set, checked against the read-back
@@ -570,10 +613,6 @@ globals:
     type: int
     restore_value: no
     initial_value: '0'
-  - id: a4_replies         # $A4 replies decoded since start-up (0 = fall back to $G8/$G9)
-    type: int
-    restore_value: no
-    initial_value: '0'
   - id: read_queue         # settings reads waiting, sent one at a time (a "#" prefix = from HA)
     type: std::vector<std::string>
     restore_value: no
@@ -622,6 +661,18 @@ globals:
     type: bool
     restore_value: yes
     initial_value: 'false'
+  - id: simulate_module      # the "Simulate WiFi Module" switch (kept in flash): answer the controller's $F2 probe like a WiFi module
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: auto_reads_enabled   # the "Register Load" switch (kept in flash): off = the ESP32 sends no scheduled settings reads (test aid)
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+  - id: probe_reply_due_ms   # millis() when to send the simulated WiFi module answer (0 = none pending)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
   - id: prime_hold           # true = sending only $G0 polls (switch on and priming not over yet); updated every 100 ms
     type: bool
     restore_value: no
@@ -634,12 +685,72 @@ globals:
     type: uint32_t
     restore_value: no
     initial_value: '0'
-  - id: clock_sync_pending
+  # Quiet start-up (Tim, 2026-12-29): the spa's controller boots uninterrupted. The ESP32 sends nothing until the controller has
+  # sent its last $F2 probe (boot_probes of them, 10 s apart) plus boot_quiet_after_s. Then it sends one status poll, and the first
+  # clock check follows clock_after_g0_s after that reply. A probe arriving long after the last one means the spa rebooted while
+  # the ESP32 stayed up: the quiet start-up begins again.
+  - id: boot_quiet           # true = transmitting nothing (quiet start-up)
+    type: bool
+    restore_value: no
+    initial_value: 'true'
+  - id: probe_count          # $F2 probes seen in this quiet start-up
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: last_probe_ms        # millis() of the last $F2 probe (0 = none yet)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: quiet_start_ms       # millis() when the quiet start-up began
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  # can_update_clock (Tim, 2026-12-29): the spa clock is not set until the "Clock Set Delay" (seconds) has passed since priming ended.
+  # The flag is false from an ESP32 boot and whenever the spa reboots. Clock polls still run (read only) while it is false.
+  - id: can_update_clock
     type: bool
     restore_value: no
     initial_value: 'false'
-  - id: clock_sync_due_ms
+  - id: clock_arm_ms         # millis() when priming was seen over (or first seen not priming) since the last reset; the delay counts from here, 0 = not yet
     type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: clock_reset_ms       # millis() of the last spa-reboot detection: status frames older than this say nothing about the new boot
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: boot_quiet_end_ms    # millis() when the quiet start-up ended
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: boot_g0_pending      # the quiet start-up ended and the first status reply is awaited (it schedules the first clock check)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  # Clock sync: one rule. A $G2 clock poll is sent clock_after_g0_s after the first status reply of a start-up, clock_verify_s
+  # after a clock set, and otherwise every clock_poll_s after the last poll. The clock is set
+  # only when a reply to one of our polls shows it wrong.
+  - id: clock_poll_due_ms    # millis() when the next clock poll is due (0 = none)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: clock_poll_ms        # millis() when the last clock poll was sent; only replies within 10 s of it can set the clock
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: clock_set_ms         # millis() of the last clock set (0 = none since start)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: clock_verify_pending   # a clock set was sent and its confirmation (the spa's clock frame within 3 s of HA) is still awaited
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: clock_last_frame     # the $S6 frame of the last clock set, for the log line
+    type: std::string
+    restore_value: no
+  - id: clock_tries          # clock sets since the clock was last seen right (stops at 3)
+    type: int
     restore_value: no
     initial_value: '0'
 
@@ -683,14 +794,15 @@ script:
           then:
             - lambda: |-
                 id(pump1_presses)++;
-                ESP_LOGI("spa", "Jet 1: press %d of key ${pump1_panel_button} (target state %d)", id(pump1_presses), target);
+                ESP_LOGI("spa", "Setting Jet 1 to %s, press %d (\044A0,0,%02X)", target == 2 ? "high" : target == 1 ? "low" : "off",
+                         id(pump1_presses), (int) ${pump1_panel_button});
                 id(neo_key)->execute(${pump1_panel_button});
             - delay: 1500ms     # time for the key to be sent and the next status frame to arrive
       - lambda: |-
           const int mask = ${pump1_status_bitmask};
           const int cur = (id(g0_raw)[${pump1_status_field}] & mask) >> __builtin_ctz(mask);
-          if (id(listen_only)) ESP_LOGW("spa", "Jet 1: not changing state (Listen Only Mode is on)");
-          else if (!id(bus_ok)) ESP_LOGW("spa", "Jet 1: not changing state (spa not answering)");
+          // Listen Only Mode and a silent spa: nothing is pressed and nothing is logged
+          if (id(listen_only) || !id(bus_ok)) {}
           else if (cur < 0 || cur > 2) ESP_LOGW("spa", "Jet 1: unexpected state %d, nothing pressed", cur);
           else if (!((target == 0) ? (cur != 2) : (cur == target))) ESP_LOGW("spa", "Jet 1: target state %d not reached after %d presses (now %d)", target, id(pump1_presses), cur);
   - id: neo_send
@@ -699,31 +811,21 @@ script:
     then:
       - lambda: |-
           // Listen Only Mode: nothing is queued, so nothing can be sent. Routine polls and reads (G..., A4) are dropped silently;
-          // anything else (commands from HA, keys, writes, the clock) is logged at WARN, at most once per warn_ratelimit_s.
-          if (id(listen_only)) {
-            if (frame.rfind("\044G", 0) != 0 && frame.rfind("\044A4,", 0) != 0) {
-              static uint32_t last_warn = 0;
-              static int dropped = 0;
-              dropped++;
-              if (last_warn == 0 || millis() - last_warn >= ${warn_ratelimit_s} * 1000UL) {
-                ESP_LOGW("spa", "Listen Only Mode is on: not sending: %s (%d command(s) dropped since the last warning)", frame.c_str(), dropped);
-                last_warn = millis();
-                dropped = 0;
-              }
-            }
+          // anything else (commands from HA, keys, writes, the clock) is dropped too. Nothing is logged: Listen Only Mode says it all.
+          if (id(listen_only)) return;
+          // quiet start-up: nothing is sent (routine polls and reads are dropped silently, anything else is noted)
+          if (id(boot_quiet)) {
+            if (frame.rfind("\044G", 0) != 0 && frame.rfind("\044A4,", 0) != 0)
+              neo_note(id(boot_notes), millis(), "HELD (spa starting up), not sent: " + frame);
             return;
           }
           // Wait until priming finishes to transmit: only status polls (G0) go out until priming is over (plus prime_wait_s).
           if (id(prime_hold) && frame.rfind("\044G0,", 0) != 0) {
-            ESP_LOGW("spa", "Priming: not sending until it ends: %s", frame.c_str());
+            neo_note(id(boot_notes), millis(), "HELD (priming, Wait on), not sent: " + frame);
             return;
           }
-          // Learning Mode: listen only. Routine polls and reads are dropped silently, anything else is logged.
-          if (id(learn_on)) {
-            if (frame.rfind("\044G", 0) != 0 && frame.rfind("\044A4,", 0) != 0)
-              ESP_LOGI("learn", "LEARN MODE: Not sending: %s", frame.c_str());
-            return;
-          }
+          // Learning Mode: listen only. Everything is dropped silently.
+          if (id(learn_on)) return;
           // register reads (e.g. send_frame "A4,0,0A,50") wait their turn in the read queue,
           // behind the firmware's own, so only one is ever outstanding
           if (frame.rfind("\044A4,0,", 0) == 0) {
@@ -735,15 +837,15 @@ script:
             return;
           }
           if (id(tx_queue).size() >= 16) {
-            ESP_LOGW("spa", "TX queue full, dropping: %s", frame.c_str());
+            ESP_LOGW("spa", "Send queue full, dropping: %s", frame.c_str());
             return;
           }
           id(tx_queue).push_back(frame);
 
   # Learning Mode receiver: logs each new or changed frame in full (INFO, tag "learn", hidden if Log Level is WARN or ERROR) and
   # what changed against the previous frame of the same type, field by field (hex before -> after, and the
-  # bits that flipped). If "Learn Note" holds text (e.g. "panel pump 1"), it also prints what changed the
-  # last time something was seen under that same note. While Learning Mode is on only the status request is sent.
+  # bits that flipped).
+  # While Learning Mode is on only the status request is sent.
   - id: neo_learn_rx
     mode: queued
     max_runs: 20
@@ -752,7 +854,6 @@ script:
     then:
       - lambda: |-
           static std::map<std::string, std::vector<std::string>> last_by_type;
-          static std::map<std::string, std::string> last_diff_by_note;
           std::vector<std::string> t;
           size_t st = 0;
           while (true) {
@@ -766,19 +867,47 @@ script:
           static int session = 0;
           if (session != id(learn_session)) { session = id(learn_session); last_by_type.clear(); }   // fresh baseline
           // a reply to our own status request is something we "noticed"; anything else the spa sent by itself
-          const bool polled = type == id(learn_poll_type) && millis() - id(learn_poll_ms) < 600;
-          if (polled) id(learn_poll_type) = "";
-          // register announcements are only compared with the same register
-          const std::string key = (type == "\044A7" && t.size() > 3) ? type + "," + t[3] : type;
+          if (type == id(learn_poll_type) && millis() - id(learn_poll_ms) < 600) id(learn_poll_type) = "";
+          // register announcements: every register is stored by address and compared with its last value
+          if (type == "\044A7" && t.size() > 4) {
+            static std::map<int, int> regs;
+            static int reg_session = 0;
+            if (reg_session != id(learn_session)) { reg_session = id(learn_session); regs.clear(); }
+            std::string shown_a7 = frame;
+            const size_t tr = shown_a7.find(",!,");
+            if (tr != std::string::npos) shown_a7 = shown_a7.substr(0, tr);
+            const int start = (int) strtol(t[3].c_str(), NULL, 16);
+            std::vector<std::string> out;
+            bool fresh = false;
+            for (size_t k = 0; k + 1 < t[4].size() && start + (int) k / 2 < 256; k += 2) {
+              const int r = start + (int) k / 2;
+              const int v = (int) strtol(t[4].substr(k, 2).c_str(), NULL, 16);
+              auto f = regs.find(r);
+              if (f == regs.end()) fresh = true;
+              else if (f->second != v) {
+                char line[96];
+                snprintf(line, sizeof(line), "Reg 0x%02X changed from %02X to %02X. Bits changed: 0x%02X", r, f->second, v, f->second ^ v);
+                out.push_back(line);
+              }
+              regs[r] = v;
+            }
+            if (fresh || !out.empty()) ESP_LOGI("learn", "Recd %s Msg: %s", type.c_str(), shown_a7.c_str());
+            for (auto &l : out) ESP_LOGI("learn", "Change in %s announcement: %s", type.c_str(), l.c_str());
+            return;
+          }
+          const std::string key = type;
+          // the frame without its ",!,AA,55" trailer
+          std::string shown = frame;
+          const size_t trail = shown.find(",!,");
+          if (trail != std::string::npos) shown = shown.substr(0, trail);
+          const std::string label = type == "\044G0" ? std::string("Status") : type;
           auto it = last_by_type.find(key);
           if (it == last_by_type.end()) {
-            ESP_LOGI("learn", "LEARN MODE: Full message: %s", frame.c_str());
+            ESP_LOGI("learn", "Recd %s Msg: %s", label.c_str(), shown.c_str());
           } else {
             static const uint8_t ignore[7] = {${learn_ignore_masks}};   // indexed by F number (F0..F6)
             const bool g0 = type == "\044G0";
             const std::vector<std::string> &o = it->second;
-            const std::string note = id(learn_note_text).state;
-            std::string summary;
             std::vector<std::string> lines;
             const size_t n = t.size() > o.size() ? t.size() : o.size();
             for (size_t i = 1; i < n; i++) {
@@ -792,27 +921,13 @@ script:
               int mask = byte_field ? (int) (va ^ vb) : -1;
               if (g0 && byte_field) { mask &= ~ignore[i - 1] & 0xFF; if (mask == 0) continue; }
               char part[128];
-              int len = snprintf(part, sizeof(part), "field %d changed from %s to %s.", (int) i - 1, a.c_str(), b.c_str());
+              int len = snprintf(part, sizeof(part), "Field %d changed from %s to %s.", (int) i - 1, a.c_str(), b.c_str());
               if (mask >= 0 && len < (int) sizeof(part)) snprintf(part + len, sizeof(part) - len, " Bits changed: 0x%02X", mask);
               lines.push_back(part);
-              summary += std::string(summary.empty() ? "" : "; ") + part;
             }
             if (!lines.empty()) {
-              ESP_LOGI("learn", "LEARN MODE: Full message: %s", frame.c_str());
-              for (auto &l : lines) {
-                if (polled)
-                  ESP_LOGI("learn", "LEARN MODE: Noticed change in %s status, %s%s%s", type.c_str(), l.c_str(), note.empty() ? "" : "   note: ", note.c_str());
-                else
-                  ESP_LOGI("learn", "LEARN MODE: Received message: %s, %s%s%s", type.c_str(), l.c_str(), note.empty() ? "" : "   note: ", note.c_str());
-              }
-              if (!note.empty()) {
-                auto pd = last_diff_by_note.find(note);
-                if (pd != last_diff_by_note.end())
-                  ESP_LOGI("learn", "LEARN MODE: Last time with note '%s': %s", note.c_str(), pd->second.c_str());
-                else
-                  ESP_LOGI("learn", "LEARN MODE: First time with note '%s'", note.c_str());
-                last_diff_by_note[note] = summary;
-              }
+              ESP_LOGI("learn", "Recd %s Msg: %s", label.c_str(), shown.c_str());
+              for (auto &l : lines) ESP_LOGI("learn", "Change in %s status: %s", type.c_str(), l.c_str());
             }
           }
           last_by_type[key] = t;
@@ -922,6 +1037,7 @@ script:
             "\044S6,1,D,%02d,%02d,%02d,W,%d,T,%02d,%02d,%02d,!,AA,55",
             t.year % 100, t.month, t.day_of_month, dow,
             t.hour, t.minute, t.second);
+          id(clock_last_frame) = f;
           id(neo_send)->execute(std::string(f));
 
 # =====================================================================
@@ -947,7 +1063,6 @@ interval:
             out += n;
           };
           add(crit, ${alarm_include_heater_overheat}, (id(bs_heater_overheat).has_state() && id(bs_heater_overheat).state), "Heater Overheat");
-          add(crit, ${alarm_include_heating_no_pump}, (id(bs_potential_overheat).has_state() && id(bs_potential_overheat).state), "Heating Without Pump");
           add(crit, ${alarm_include_freeze}, (id(bs_freeze_warning).has_state() && id(bs_freeze_warning).state), "Freeze Warning");
           add(crit, ${alarm_include_high_water_temp}, (id(bs_high_water_temp).has_state() && id(bs_high_water_temp).state), "High Water Temperature");
           add(warn, ${alarm_include_not_responding}, (id(bs_no_comm).has_state() && id(bs_no_comm).state), "Spa Offline");
@@ -995,8 +1110,7 @@ interval:
                        (id(prime_end_ms) != 0 && millis() - id(prime_end_ms) < ${prime_wait_s} * 1000UL));
           if (hold != id(prime_hold)) {
             id(prime_hold) = hold;
-            ESP_LOGI("spa", hold ? "Priming: sending only status polls until priming ends"
-                                 : "Priming over: sending resumed");
+            if (hold) ESP_LOGI("spa", "Priming: sending only status polls until priming ends");
           }
   # Without the WiFi module the controller only sends status when asked.
   # Ask every 5 s if no status frame arrived in that time; setpoint once a minute.
@@ -1031,11 +1145,6 @@ interval:
           // all status sensors (mode/priming, pumps, light, ozone, heater, filter cycles, temperature)
           // once a minute even when the spa's own G0 waves are missed
           id(neo_send)->execute(std::string("\044G0,0,!,AA,55"));
-  - interval: ${clock_poll_s}s
-    then:
-      - lambda: |-
-          // the controller only sends its clock when asked (or at boot)
-          id(neo_send)->execute(std::string("\044G2,0,!,AA,55"));
 
   # Settings reads. The controller announces ($A7) setpoint, heat mode and units changes
   # from anywhere, but NOT panel changes to filter cycles, and nothing at all if we were
@@ -1048,7 +1157,7 @@ interval:
           // writes whose read-back never came: say so
           for (size_t i = 0; i < id(wb_reg).size(); ) {
             if (millis() - id(wb_ms)[i] > ${write_verify_timeout_ms}UL) {
-              ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, no reply from the spa (register 0x%02X)",
+              ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, no reply from the spa (reg 0x%02X)",
                        neo_setting_name(id(wb_reg)[i]).c_str(), neo_byte_text(id(wb_reg)[i], id(wb_val)[i], id(celsius_mode)).c_str(), id(wb_reg)[i]);
               id(wb_reg).erase(id(wb_reg).begin() + i);
               id(wb_val).erase(id(wb_val).begin() + i);
@@ -1057,19 +1166,14 @@ interval:
           }
           // nothing is sent in Listen Only / Learning Mode, so nothing is scheduled (no misleading "never answered" warning)
           if (id(listen_only) || id(learn_on)) return;
+          // quiet start-up: nothing is sent, so the register load is not scheduled yet (it starts when the quiet period ends, and not before priming ends while Wait is on)
+          if (id(boot_quiet) || id(prime_hold)) return;   // reads would only wait in the queue
+          if (!id(auto_reads_enabled)) return;            // Register Load switch is off: no scheduled reads
           static uint32_t last_full = 0;
           const char *full[]  = {"3C", "46", "50", "5A", "64", "6E", "78", "82"};
           // returns false while reads (ours or HA's) are still waiting: try again next second
           auto queue = [&](const char *const *starts, int n) -> bool {
             if (!id(read_queue).empty()) return false;
-            if (id(startup_read_done) && id(a4_replies) == 0) {
-              // A4 never answered: use the dedicated reads instead
-              ESP_LOGW("spa", "Register reads (\044A4) never answered: reading \044G8/\044G9 instead");
-              id(read_queue).push_back("\044G8,0,!,AA,55");
-              id(read_queue).push_back("\044G9,0,1,!,AA,55");
-              id(read_queue).push_back("\044G9,0,2,!,AA,55");
-              return true;
-            }
             for (int i = 0; i < n; i++)
               id(read_queue).push_back(std::string("\044A4,0,0A,") + starts[i] + ",!,AA,55");
             id(load_total) = n; id(load_left) = n; id(load_ok) = 0;
@@ -1108,14 +1212,14 @@ interval:
             static uint32_t last_warn = 0;
             if (last_warn == 0 || now - last_warn >= ${warn_ratelimit_s} * 1000UL) {
               last_warn = now;
-              ESP_LOGW("spa", "Register read %02X: no reply in ${read_timeout_ms} ms (%d timeouts since start-up)",
+              ESP_LOGW("spa", "Register read 0x%02X: no reply in ${read_timeout_ms} ms (%d timeouts since start-up)",
                        id(a4_start), id(a4_timeouts));
             }
             id(a4_start) = -1;
             id(a4_next_ms) = now + 1000;
             return;
           }
-          if (id(prime_hold)) return;   // reads wait in the queue until priming is over
+          if (id(prime_hold) || id(boot_quiet)) return;   // reads wait in the queue until priming is over
           if (id(read_queue).empty() || !id(tx_queue).empty() ||
               (int32_t)(now - id(a4_next_ms)) < 0) return;
           std::string f = id(read_queue).front();
@@ -1162,7 +1266,16 @@ interval:
               }
               if (!clean) {
                 id(bad_packet_count)++;
-                ESP_LOGW("spa", "RX: Corrupt frame discarded (#%d)", id(bad_packet_count));
+                // the bytes received, hex and text (non-printable bytes show as ".")
+                char hx[3 * 64 + 8] = "";
+                char tx[64 + 1] = "";
+                const int shown_n = buf_len < 64 ? buf_len : 64;
+                for (int i = 0; i < shown_n; i++) {
+                  snprintf(hx + 3 * i, sizeof(hx) - 3 * i, "%02X ", (unsigned) (uint8_t) buf[i]);
+                  tx[i] = (buf[i] >= 32 && buf[i] <= 126) ? buf[i] : '.';
+                }
+                tx[shown_n] = '\0';
+                ESP_LOGW("spa", "Corrupt frame discarded (#%d, %d bytes): %s |%s|%s", id(bad_packet_count), buf_len, hx, tx, buf_len > 64 ? " (first 64 bytes)" : "");
                 buf_len = 0;
                 continue;
               }
@@ -1171,6 +1284,19 @@ interval:
               id(last_packet_ms) = millis();
               if (id(learn_on)) id(neo_learn_rx)->execute(std::string(buf));
 
+              // the controller's "WiFi module there?" probe: counts toward the end of the quiet start-up
+              if (strncmp(buf, "\044F2,0,!", 7) == 0) {
+                if (!id(boot_quiet) && (millis() - id(last_probe_ms)) > 30000UL) {
+                  id(boot_quiet) = true; id(probe_count) = 0; id(quiet_start_ms) = millis(); id(boot_g0_pending) = false;
+                  id(clock_poll_due_ms) = 0;
+                  id(can_update_clock) = false; id(clock_arm_ms) = 0;
+                  id(clock_reset_ms) = millis();
+                  ESP_LOGI("spa", "Controller is probing again, so the spa rebooted: ESP32 stays quiet until it finishes");
+                }
+                id(probe_count)++;
+                id(last_probe_ms) = millis();
+                if (id(simulate_module)) id(probe_reply_due_ms) = millis() + 250;   // a real WiFi module answers about 0.2-0.3 s after the probe
+              }
               char work[192];
               strncpy(work, buf, sizeof(work));
               work[sizeof(work)-1] = '\0';
@@ -1178,6 +1304,7 @@ interval:
               char *tok = strtok(work, ",");
               int field = 0;        // token index: 0 = type, 1 = F0, 2 = F1, ... (the docs and g0_raw use F = field - 1; only the G0 branch converts)
               bool a4_reply = false;
+              bool a7_perreg = false;   // an A7 frame already logged its per-register lines (not repeated as a frame line)
               int msg = 0;          // 1=G0 2=G2 3=A7 4=H6 5=S3 6=A0 7=S6 8=G7 9=A4 10=G8 11=G9
               static int g9_cycle = 0;
               static int a7_len = 0;
@@ -1203,19 +1330,23 @@ interval:
                   bool known = (tok[1] == 'F' && tok[2] == '2') ||
                                (tok[1] == 'G' && tok[2] == '1') ||
                                (tok[1] == 'H' && tok[2] == '3');
-                  // types only the WiFi module / app sends: not decoded here, and not "unknown"
+                  // types with no state to update here (some we send ourselves): logged by the RX line, not "unknown"
                   static const char *const wifi_types[] = {"\044F1", "\044G3", "\044G5", "\044I0", "\044S1", "\044S4",
                                                            "\044S5", "\044S8", "\044T3", "\044T6", "\044T7", "\044T9", "\044A9"};
                   bool wifi = false;
                   for (auto t : wifi_types)
                     if (strcmp(tok, t) == 0) wifi = true;
-                  if (wifi) {
-                    ESP_LOGD("spa", "RX: WiFi Module %s message ignored", tok);
-                  } else if (msg == 0 && !known) {
+                  if (!wifi && msg == 0 && !known) {
                     id(unknown_msg_count)++;
-                    ESP_LOGW("spa", "RX: Unknown message (#%d): %s", id(unknown_msg_count), buf);
+                    ESP_LOGW("spa", "Unknown message (#%d): %s", id(unknown_msg_count), buf);
                   }
-                  if (msg == 1) id(last_g0_ms) = millis();
+                  if (msg == 1) {
+                    id(last_g0_ms) = millis();
+                    if (id(boot_g0_pending)) {
+                      id(boot_g0_pending) = false;
+                      id(clock_poll_due_ms) = millis() + ${clock_after_g0_s} * 1000UL;
+                    }
+                  }
                 }
                 else if (msg == 1) {
                   long v = strtol(tok, NULL, 16);
@@ -1235,7 +1366,7 @@ interval:
                       {
                         bool was_prime = id(priming);
                         id(priming)  = (v & 0x01) != 0;
-                        if (was_prime && !id(priming)) id(prime_end_ms) = millis();
+                        if (was_prime && !id(priming)) { id(prime_end_ms) = millis(); ESP_LOGI("spa", "Priming has ended"); }
                         id(g0_seen) = true;
                       }
                       {
@@ -1245,8 +1376,8 @@ interval:
                         static int last_oh = -1;
                         const int oh = (v & 0x02) ? 1 : 0;
                         if (oh != last_oh) {
-                          if (oh) ESP_LOGW("spa", "RX: Heater Overheat (probable): mode byte %02X has bit 1 set", (int) v);
-                          else if (last_oh == 1) ESP_LOGI("spa", "RX: Heater Overheat (probable) cleared: mode byte %02X", (int) v);
+                          if (oh) ESP_LOGW("spa", "Heater Overheat");
+                          else if (last_oh == 1) ESP_LOGW("spa", "Heater Overheat (cleared)");
                           last_oh = oh;
                         }
                       }
@@ -1254,14 +1385,6 @@ interval:
                         // log every change of the mode byte; warn when a bit outside 0x51 is set
                         static int last_mode = -1;
                         if ((int) v != last_mode) {
-                          const bool odd = (v & ~0x51L) != 0;
-                          if (last_mode < 0) {
-                            if (odd) ESP_LOGW("spa", "RX: Mode byte %02X (bit outside 0x51 set)", (int) v);
-                            else     ESP_LOGI("spa", "RX: Mode byte %02X", (int) v);
-                          } else {
-                            if (odd) ESP_LOGW("spa", "RX: Mode byte %02X -> %02X (bit outside 0x51 set)", last_mode, (int) v);
-                            else     ESP_LOGI("spa", "RX: Mode byte %02X -> %02X", last_mode, (int) v);
-                          }
                           last_mode = (int) v;
                         }
                       }
@@ -1301,7 +1424,6 @@ interval:
                         static int last_bits = -1;
                         int bits = (int) v & 0x7F;
                         if (bits != last_bits) {
-                          if (last_bits >= 0) ESP_LOGI("spa", "RX: Filter field bits %02X -> %02X", last_bits, bits);
                           last_bits = bits;
                         }
                       }
@@ -1323,14 +1445,17 @@ interval:
                       if (unk) { id(unk_bits_ms) = millis() | 1; if (unk != last_unk[f]) id(unk_bits_events)++; }
                       // every time the set of undocumented bits in a field changes: log it (WARN when bits are set, INFO when they clear)
                       if (unk != last_unk[f]) {
-                        if (unk)
-                          ESP_LOGW("spa", "RX: Unknown status bits SET: \044G0 field %d = %02X, undocumented bits %02X (before: %02X); mode %02X pumps %02X heater stage %d priming %d (event #%d)",
-                                   (int) f, (int) (uint8_t) v, (int) unk, (int) last_unk[f],
-                                   (int) id(g0_raw)[1], (int) id(g0_raw)[2], (int) id(heater_stage), (int) id(priming), (int) id(unk_bits_events));
-                        else
-                          ESP_LOGI("spa", "RX: Unknown status bits gone: \044G0 field %d = %02X (were %02X)",
-                                   (int) f, (int) (uint8_t) v, (int) last_unk[f]);
                         last_unk[f] = unk;
+                        {
+                          // every field that holds an undocumented bit right now, e.g. "field 5 = 0x14, field 4 = 0x02"
+                          char list[96] = "";
+                          size_t ln = 0;
+                          for (int k = 1; k <= 6; k++)
+                            if (last_unk[k]) ln += snprintf(list + ln, sizeof(list) - ln, "%sfield %d = 0x%02X", ln ? ", " : "", k, (int) (uint8_t) id(g0_raw)[k]);
+                          if (unk) ESP_LOGW("spa", "Unknown status bits SET: %s", list);
+                          else if (ln) ESP_LOGI("spa", "Unknown status bits gone from field %d: %s still set", (int) f, list);
+                          else ESP_LOGI("spa", "Unknown status bits gone: all clear");
+                        }
                       }
                     }
                   }
@@ -1352,6 +1477,10 @@ interval:
                         if (id(spa_f5) != 9 && t.is_valid()) {
                           int d = (id(spa_hour) * 3600 + id(spa_minute) * 60 + id(spa_second)) - (t.hour * 3600 + t.minute * 60 + t.second);
                           d = ((d + 43200) % 86400 + 86400) % 86400 - 43200;
+                          if (id(clock_verify_pending) && abs(d) <= 3) {
+                            id(clock_verify_pending) = false;
+                            ESP_LOGI("spa", "Successfully set spa clock");
+                          }
                           if (!id(spa_clock_off_valid) || abs(d - id(spa_clock_off_s)) >= 20) {
                             ESP_LOGI("spa", "Spa clock is %+d s from Home Assistant's clock (was %s%d s)", d,
                                      id(spa_clock_off_valid) ? "" : "unknown, ", id(spa_clock_off_s));
@@ -1360,14 +1489,42 @@ interval:
                           }
                         }
                       }
-                      // day-of-week 9 = the spa's clock is not set (power-up). Catches reboots
-                      // we missed (e.g. the ESP started after the spa's boot dump).
-                      if (id(spa_f5) == 9 && id(clock_sync_enabled) && !id(clock_sync_pending)) {
-                        static uint32_t last_unset_sync = 0;
-                        if (last_unset_sync == 0 || millis() - last_unset_sync > 120000) {
-                          last_unset_sync = millis();
-                          id(clock_sync_pending) = true;
-                          id(clock_sync_due_ms) = millis() + 2000;
+                      // Sync Spa Clock: a reply to one of our clock polls is compared with HA's time. The clock is set when
+                      // the spa says "not set" (day of week 9, power-up), is clock_drift_s or more out, or is on another day.
+                      // Replies the spa sends on its own (boot announcement, echo of a set) are not acted on.
+                      {
+                        auto th = id(ha_time).now();
+                        if (id(clock_sync_enabled) && !id(listen_only) && !id(learn_on) && !id(prime_hold) && th.is_valid() &&
+                            id(clock_poll_ms) != 0 && millis() - id(clock_poll_ms) < 10000UL) {   // 0 = no poll sent yet: the spa's own boot clock frame must not count
+                          int32_t d = 0;
+                          bool want = (id(spa_f5) == 9);
+                          if (!want) {
+                            d = (id(spa_hour) * 3600 + id(spa_minute) * 60 + id(spa_second)) - (th.hour * 3600 + th.minute * 60 + th.second);
+                            d = ((d + 43200) % 86400 + 86400) % 86400 - 43200;   // -12 h..+12 h
+                            want = std::abs(d) >= ${clock_drift_s} || (id(spa_day) != th.day_of_month && std::abs(d) > 600);
+                          }
+                          if (!want) {
+                            id(clock_tries) = 0;
+                          } else if (!id(can_update_clock)) {
+                            static uint32_t last_wait_log = 0;
+                            if (last_wait_log == 0 || millis() - last_wait_log > 300000UL) {
+                              last_wait_log = millis();
+                              ESP_LOGI("spa", "Spa clock is wrong, not setting it yet: waiting for the Clock Set Delay after priming");
+                            }
+                          } else {
+                            if (id(clock_set_ms) != 0 && millis() - id(clock_set_ms) > 120000UL) id(clock_tries) = 0;
+                            if (id(clock_tries) >= 3) {
+                              ESP_LOGW("spa", "Spa clock still wrong after 3 sets: waiting for the next poll");
+                            } else {
+                              id(clock_tries)++;
+                              id(clock_set_ms) = millis();
+                              id(clock_verify_pending) = true;
+                              id(set_clock_a)->execute();
+                              if (id(spa_f5) == 9) ESP_LOGI("spa", "Spa clock is not set. Setting it now (%s)", neo_short(id(clock_last_frame)).c_str());
+                              else ESP_LOGI("spa", "Spa clock is %+d s off. Setting it now (%s)", (int) d, neo_short(id(clock_last_frame)).c_str());
+                              id(clock_poll_due_ms) = millis() + ${clock_verify_s} * 1000UL;   // ask again to check it took
+                            }
+                          }
                         }
                       }
                       break;
@@ -1389,19 +1546,16 @@ interval:
                   } else if (id(a4_start) >= 0 && millis() - id(a4_req_ms) < ${read_timeout_ms}UL &&
                              (int) strlen(tok) == 2 * id(a4_count)) {
                     // the reply to the outstanding read (A4,0,<registers>): decode it like an A7
-                    id(a4_replies)++;
                     a4_reply = true;
                     if (!id(a4_ext) && id(load_left) > 0) {
                       id(load_ok)++;
                       if (--id(load_left) == 0)
                         ESP_LOGI("spa", "Completed register load: %d of %d reads answered", id(load_ok), id(load_total));
                     }
-                    if (id(a4_replies) == 1)
-                      ESP_LOGI("spa", "Register read answered: settings now come from \044A4 reads");
                     // reads asked for from HA (send_frame) are logged at INFO for tools reading
                     // the log (captures/registers/regwatch.py); our own reads only at DEBUG
                     if (id(a4_ext))
-                      ESP_LOGI("spa", "Register read %02X: %s", id(a4_start), tok);
+                      ESP_LOGI("spa", "Register read 0x%02X: %s", id(a4_start), tok);
                     msg = 3;
                     a7_off = id(a4_start);
                     a7_len = (int) strlen(tok) / 2;
@@ -1415,7 +1569,7 @@ interval:
                     static uint32_t last_drop_warn = 0;
                     if (last_drop_warn == 0 || millis() - last_drop_warn >= ${warn_ratelimit_s} * 1000UL) {
                       last_drop_warn = millis();
-                      ESP_LOGW("spa", "RX: Register read reply dropped (%s, %d dropped since start-up): %s",
+                      ESP_LOGW("spa", "Register read reply dropped (%s, %d dropped since start-up): %s",
                                id(a4_start) < 0 ? "no read outstanding" : "late or wrong length",
                                id(a4_dropped), buf);
                     }
@@ -1452,25 +1606,44 @@ interval:
                       if (addr >= 0 && addr < 192) {
                         // a setting changed on the bus (panel, app, WiFi module or a reply to anyone's read): say so.
                         // Settings registers only (0x3C-0x8B); the 0x43 counter is left out. Works with Listen Only on.
-                        if (id(regs_valid) && addr >= 0x3C && addr <= 0x8B && addr != 0x43 && id(regs)[addr] != bv)
-                          ESP_LOGI("spa", "Setting learned from the bus (%s): %s (register 0x%02X) %s -> %s",
-                                   id(rb_from_a4) ? "read reply" : "announcement",
-                                   neo_setting_name(addr).c_str(), addr,
-                                   neo_byte_text(addr, id(regs)[addr], id(celsius_mode)).c_str(),
-                                   neo_byte_text(addr, bv, id(celsius_mode)).c_str());
+                        // The first value we get for a register is not a change (our copy starts empty): it is reported as
+                        // "name = value", for registers that have a name, and never as "00 -> value".
+                        static bool reg_seen[192];
+                        const bool was_seen = reg_seen[addr];
+                        reg_seen[addr] = true;
+                        if (addr == 0x7E) {
+                          // WiFi module present: one plain line, never "00 -> 01"; announcements are covered by the frame line
+                          if (id(rb_from_a4) && (!was_seen || id(regs)[addr] != bv))
+                            ESP_LOGI("spa", "  Reg 0x7E: %s", bv ? "WiFi module present" : "WiFi module not present");
+                        } else
+                        if (!was_seen && addr >= 0x3C && addr <= 0x8B && addr != 0x43 && neo_reg_name(addr) != nullptr)
+                          { std::string nm = neo_setting_name(addr);
+                            for (size_t k = 1; k < nm.size(); k++) if (nm[k - 1] == ' ') nm[k] = toupper((unsigned char) nm[k]);
+                            if (id(rb_from_a4)) ESP_LOGI("spa", "  Reg 0x%02X: %s = %s", addr, nm.c_str(), neo_byte_text(addr, bv, id(celsius_mode)).c_str());
+                            else { a7_perreg = true; ESP_LOGI("spa", "Recd \044A7 Announcement: %s = %s (0x%02X)", nm.c_str(), neo_byte_text(addr, bv, id(celsius_mode)).c_str(), addr); } }
+                        else
+                        if (was_seen && id(regs_valid) && addr >= 0x3C && addr <= 0x8B && addr != 0x43 && id(regs)[addr] != bv)
+                          { std::string nm = neo_setting_name(addr);
+                            for (size_t k = 1; k < nm.size(); k++) if (nm[k - 1] == ' ') nm[k] = toupper((unsigned char) nm[k]);
+                            const std::string ov = neo_byte_text(addr, id(regs)[addr], id(celsius_mode)), nv = neo_byte_text(addr, bv, id(celsius_mode));
+                            if (id(rb_from_a4)) ESP_LOGI("spa", "  Reg 0x%02X: %s %s -> %s", addr, nm.c_str(), ov.c_str(), nv.c_str());
+                            else { a7_perreg = true; ESP_LOGI("spa", "Recd \044A7 Announcement: %s %s -> %s (0x%02X)", nm.c_str(), ov.c_str(), nv.c_str(), addr); } }
                         id(regs)[addr] = bv;
                       }
                     }
 
                     if (a7_len > 1) id(regs_valid) = true;
-                    // the startup dump begins with 30 bytes at 0x32; other multi-byte
-                    // writes (schedules) are not a reboot
-                    if (a7_len == 0x1E && a7_off == 0x32) {
-                      ESP_LOGI("spa", "Spa boot dump: spa restarted");
-                      id(spa_boot_seen_ms) = millis();
-                      if (id(clock_sync_enabled)) {
-                        id(clock_sync_pending) = true;
-                        id(clock_sync_due_ms)  = millis() + 20000;
+                    // the startup dump starts at 0x32 (seen as 30 bytes and as 10-byte pieces); schedule
+                    // announcements are not a reboot. Pieces within 60 s of the first one are the same dump.
+                    {
+                      static uint32_t last_dump = 0;
+                      if (!id(rb_from_a4) && a7_off == 0x32 && a7_len >= 10 && (last_dump == 0 || millis() - last_dump > 60000UL)) {
+                        id(can_update_clock) = false; id(clock_arm_ms) = 0;
+                        id(clock_reset_ms) = millis();
+                        ESP_LOGW("spa", "Spa rebooted");
+                        ESP_LOGI("spa", "Recd bootup register dump");
+                        id(spa_boot_seen_ms) = millis();
+                        last_dump = millis();
                       }
                     }
 
@@ -1486,9 +1659,9 @@ interval:
                           const std::string name = neo_setting_name(r);
                           const std::string want = neo_byte_text(r, id(wb_val)[i], id(celsius_mode));
                           if (id(regs)[r] == id(wb_val)[i])
-                            ESP_LOGI("spa", "Change confirmed: %s = %s (register 0x%02X)", name.c_str(), want.c_str(), r);
+                            ESP_LOGI("spa", "Change confirmed: %s = %s (reg 0x%02X)", name.c_str(), want.c_str(), r);
                           else
-                            ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, spa has %s (register 0x%02X)", name.c_str(),
+                            ESP_LOGW("spa", "Change NOT confirmed: %s expected %s, spa has %s (reg 0x%02X)", name.c_str(),
                                      want.c_str(), neo_byte_text(r, (int) id(regs)[r], id(celsius_mode)).c_str(), r);
                           id(wb_reg).erase(id(wb_reg).begin() + i);
                           id(wb_val).erase(id(wb_val).begin() + i);
@@ -1499,8 +1672,6 @@ interval:
                     if (INRANGE(0x43)) {
                       // register 0x43 counts something in steps of 6. It rises at power-ups but
                       // also without one (panel menu use, 2026-12-04), so it is not a reboot sign.
-                      if (id(reboot_counter) != 0 && id(regs)[0x43] != id(reboot_counter))
-                        ESP_LOGD("spa", "Register 0x43 counter %d -> %d", id(reboot_counter), id(regs)[0x43]);
                       id(reboot_counter) = id(regs)[0x43];
                     }
                     if (INRANGE(0x46)) id(timeout_pump_high) = id(regs)[0x46];
@@ -1613,7 +1784,7 @@ interval:
                   // send the new temperature now rather than at the next refresh
                   id(neo_water_temp_c).update();
                   id(neo_water_temp).update();
-                  snprintf(t, sizeof(t), "%s %.1f%s", have ? "Temp changed to" : "Temp", id(current_temp), u);
+                  snprintf(t, sizeof(t), "Temp is %.1f%s", id(current_temp), u);
                   add(t);
                 }
                 if (!have || id(heater_stage) != p_stage) {
@@ -1649,20 +1820,31 @@ interval:
                 bool routine_reply = a4_reply ||
                                      (!request && (msg == 2 || msg == 8 || msg == 9 || msg == 10 || msg == 11));
                 if (msg == 1 && !request) {
-                  if (!changes.empty()) ESP_LOGI("spa", "RX: Status update: %s", changes.c_str());
+                  if (!changes.empty()) {
+                    static bool first_status = true;
+                    ESP_LOGI("spa", "%s: %s (%s)", first_status ? "Full status update" : "Status update", changes.c_str(), neo_short(buf).c_str());
+                    first_status = false;
+                  }
                 } else if (!routine_reply) {
-                  ESP_LOGI("spa", "RX: %s", what.c_str());
+                  {
+                    // register frames already say which register (see neo_frame_text.h), so no frame is added
+                    const bool reg = strncmp(buf, "\044A7,", 4) == 0 || strncmp(buf, "\044A9,", 4) == 0;
+                    // a short A7 frame whose registers were logged one by one is not logged a second time (dump blocks always are)
+                    const bool a7_done = a7_perreg && strncmp(buf, "\044A7,", 4) == 0 && a7_len <= 5;
+                    if (reg && a7_done) {}
+                    else if (reg) ESP_LOGI("spa", "%s", what.c_str());
+                    else ESP_LOGI("spa", "%s (%s)", what.c_str(), neo_short(buf).c_str());
+                  }
                 }
               } else {
                 char detail[320];
                 const char *u = id(celsius_mode) ? "C" : "F";
                 if (msg == 1 && !request) {
                   snprintf(detail, sizeof(detail),
-                    "Water:%.1f%s, Target:%.1f%s, Heat mode:%s, Heater:%s, At target:%s, "
+                    "Temp:%.1f%s, Heater:%s, At target:%s, "
                     "Jet1:%s, Jet2:%s, Light:%s, Ozone:%s, Filter cycle:%s, Energy Interval run:%s, Serenity:%s, Priming:%s",
-                    id(current_temp), u, id(setpoint), u,
-                    id(heat_mode) == 1 ? "economy" : id(heat_mode) == 2 ? "vacation" : "normal",
-                    id(heater_stage) == 2 ? "high" : id(heater_stage) == 1 ? "low" : "off",
+                    id(current_temp), u,
+                    id(heater_stage) == 2 ? "High" : id(heater_stage) == 1 ? "Low" : "Off",
                     id(at_setpoint) ? "yes" : "no",
                     id(pump1) ? "high" : id(pump_recirc) ? "low" : "off",
                     id(pump2_on)   ? "on" : "off",
@@ -1672,6 +1854,20 @@ interval:
                     id(mand_recirc) ? "yes" : "no",
                     id(serenity) ? "yes" : "no",
                     id(priming)  ? "yes" : "no");
+                  {
+                    // overheat is mode bit 1 (0x02); any set bit that the docs do not list is named after its field
+                    static const uint8_t known[7] = {0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    static const char *const fname[7] = {"", "mode", "pumps", "acc", "heat", "temp", "filter"};
+                    char unk[96] = "";
+                    size_t un = 0;
+                    for (int i = 1; i <= 6; i++) {
+                      const uint8_t b = ((uint8_t) id(g0_raw)[i]) & ~known[i];
+                      if (b) un += snprintf(unk + un, sizeof(unk) - un, "%s%s %02X", un ? ", " : "", fname[i], (int) b);
+                    }
+                    const size_t dl = strlen(detail);
+                    snprintf(detail + dl, sizeof(detail) - dl, ", Overheat:%s%s%s",
+                             (id(g0_raw)[1] & 0x02) ? "yes" : "no", un ? ", Unknown bits: " : "", unk);
+                  }
                 } else if (msg == 2 && !request) {
                   static const char *const days[] = {"Monday", "Tuesday", "Wednesday", "Thursday",
                                                      "Friday", "Saturday", "Sunday"};
@@ -1699,7 +1895,7 @@ interval:
 
           // a frame cut off with no '\r' (a collision) would leave buf_len set and
           // block transmit until the next '$'; drop it after 50 ms of silence
-          if (buf_len > 0 && (millis() - id(last_rx_byte_ms)) >= 50) {
+          if (buf_len > 0 && (millis() - id(last_rx_byte_ms)) >= ${rx_partial_ms}) {
             buf[buf_len] = '\0';
             id(bad_packet_count)++;
             ESP_LOGW("spa", "Partial frame dropped (#%d): %s", id(bad_packet_count), buf);
@@ -1709,7 +1905,7 @@ interval:
           // listen-only mode: drop everything queued and never drive the bus
           if (id(learn_on) || id(listen_only)) id(tx_queue).clear();
           // Learning Mode still asks for status (read only), so a panel press shows up even when the spa is quiet
-          if (!id(listen_only) && id(learn_on) && buf_len == 0 && (millis() - id(last_rx_byte_ms)) >= 10 &&
+          if (!id(listen_only) && !id(boot_quiet) && id(learn_on) && buf_len == 0 && (millis() - id(last_rx_byte_ms)) >= ${tx_idle_ms} &&
               (millis() - id(last_tx_ms)) >= ${learn_poll_s} * 1000UL) {
             id(last_tx_ms) = millis();
             static uint8_t n = 0;
@@ -1720,14 +1916,28 @@ interval:
             id(spa_bus).flush();
             id(tx_count)++;
           }
+          // Simulate WiFi Module: answer the controller's probe like a WiFi module would (even during the quiet start-up and priming,
+          // that is the point of the switch); never in Listen Only or Learning Mode
+          if (id(probe_reply_due_ms) != 0 && (int32_t) (millis() - id(probe_reply_due_ms)) >= 0) {
+            if (!id(simulate_module) || id(listen_only) || id(learn_on)) id(probe_reply_due_ms) = 0;
+            else if (buf_len == 0 && (millis() - id(last_rx_byte_ms)) >= ${tx_idle_ms}) {
+              id(probe_reply_due_ms) = 0;
+              static const char reply[] = "\044F2,0,6E,!,AA,55\r";
+              id(spa_bus).write_array((const uint8_t *) reply, sizeof(reply) - 1);
+              id(spa_bus).flush();
+              id(tx_count)++;
+              id(last_tx_ms) = millis();
+              ESP_LOGI("spa", "Answered the controller's WiFi module probe (\044F2,0,6E), Simulate WiFi Module is on");
+            }
+          }
           // transmit one queued frame per pass, only into an idle gap, at least 150 ms apart
           // (the panel spaces its frames like that), and cmd_gap_ms after a command: the
           // controller may ignore a command that arrives right after the last one (a light key
           // 170 ms after a setpoint change did nothing; 4 light keys 100 ms apart all worked)
           static bool last_was_cmd = false;
-          uint32_t gap = last_was_cmd ? ${cmd_gap_ms} : 150;
-          if (!id(listen_only) && !id(tx_queue).empty() && buf_len == 0 &&
-              (millis() - id(last_rx_byte_ms)) >= 10 &&
+          uint32_t gap = last_was_cmd ? ${cmd_gap_ms} : ${tx_gap_ms};
+          if (!id(listen_only) && !id(boot_quiet) && !id(tx_queue).empty() && buf_len == 0 &&
+              (millis() - id(last_rx_byte_ms)) >= ${tx_idle_ms} &&
               (millis() - id(last_tx_ms)) >= gap) {
             id(last_tx_ms) = millis();
             std::string f = id(tx_queue).front();
@@ -1795,28 +2005,20 @@ interval:
                 ask("\044G0,0,!,AA,55");                                                  // keys and anything else
               }
             }
+            // routine reads (A4, G2, G7...) are not logged at INFO, so note them for the boot record; everything else is logged
+            if (f.rfind("\044G0,", 0) != 0 && routine) neo_note(id(boot_notes), millis(), desc + " (" + neo_short(f) + ")");
             if (logger::global_logger->get_log_level() >= ESPHOME_LOG_LEVEL_DEBUG)
               ESP_LOGD("spa", "TX: %s | %s", f.c_str(), desc.c_str());
-            else if (!routine)
-              ESP_LOGI("spa", "TX: %s", desc.c_str());
-          }
-
-  # Clock drift: compare the spa's clock (read every clock_poll_s) with HA's time and
-  # reset it when it is off by clock_drift_s or more, or on another day.
-  - interval: ${clock_check_s}s
-    then:
-      - lambda: |-
-          auto t = id(ha_time).now();
-          if (!id(clock_sync_enabled) || id(listen_only) || id(learn_on) || !t.is_valid() || id(spa_clock_ms) == 0 || id(spa_f5) == 9 ||
-              millis() - id(spa_clock_ms) > 2 * ${clock_poll_s} * 1000UL) return;
-          int32_t spa = id(spa_hour) * 3600 + id(spa_minute) * 60 + id(spa_second) +
-                        (int32_t) ((millis() - id(spa_clock_ms)) / 1000);
-          int32_t ha = t.hour * 3600 + t.minute * 60 + t.second;
-          int32_t d = ((spa - ha) % 86400 + 86400 + 43200) % 86400 - 43200;   // -12 h..+12 h
-          bool other_day = id(spa_day) != t.day_of_month && std::abs(d) > 600;
-          if (std::abs(d) >= ${clock_drift_s} || other_day) {
-            ESP_LOGI("spa", "Spa clock is %+d s off: setting it from HA", (int) d);
-            id(set_clock_a)->execute();
+            else if (!routine) {
+              // the Jet 1 key is logged by the pump1_goto script ("Setting Jet 1 to ..."), so not twice
+              char jk[24];
+              snprintf(jk, sizeof(jk), "\044A0,0,%02X,!,AA,55", (int) ${pump1_panel_button});
+              const bool reg = f.rfind("\044A9,", 0) == 0 || f.rfind("\044A7,", 0) == 0;
+              if (f != jk && f.rfind("\044S6,", 0) != 0) {   // clock sets are logged by the clock rule
+                if (reg) ESP_LOGI("spa", "%s", desc.c_str());
+                else ESP_LOGI("spa", "%s (%s)", desc.c_str(), neo_short(f).c_str());
+              }
+            }
           }
 
   # Bus watchdog: online while a frame arrived within bus_offline_s. Going offline changes only Bus Active (and the alarms
@@ -1828,7 +2030,9 @@ interval:
           if (ok == id(bus_ok)) return;
           id(bus_ok) = ok;
           if (ok) {
-            ESP_LOGI("spa", "Spa is talking again");
+            static bool first = true;
+            ESP_LOGI("spa", first ? "Receiving frames from spa" : "Spa is talking again");
+            first = false;
           } else {
             ESP_LOGW("spa", "No frames from the spa for %d s: Bus Active off, every value keeps its last reading; Last Update Age shows how old it is", ${bus_offline_s});
           }
@@ -1838,19 +2042,59 @@ interval:
           id(neo_target_temp).update();
           id(neo_filter_cycle_sensor).update();
 
-  # deferred clock sync after a spa reboot, and once after the ESP32 starts (Sync Spa Clock on)
+  # clock poll timer and spa-boot record (Sync Spa Clock rule: see clock_poll_due_ms)
   - interval: 1s
     then:
       - lambda: |-
-          // once per ESP32 start: after the first frames from the spa and once HA time is known
-          static bool boot_done = false;
-          if (!boot_done && !id(learn_on) && id(bus_ok) && id(ha_time).now().is_valid()) {
-            boot_done = true;
-            if (id(listen_only)) {
-              ESP_LOGW("spa", "Spa clock not sent: Listen Only Mode is on (it overrides Sync Spa Clock)");
-            } else if (id(clock_sync_enabled) && !id(clock_sync_pending)) {
-              ESP_LOGI("spa", "ESP32 started: setting the spa clock from HA");
-              id(set_clock_a)->execute();
+          // quiet start-up ends boot_quiet_after_s after the last probe (fewer probes than boot_probes: the probes stopped, 12 s
+          // after the last one; none ever: boot_quiet_noprobe_s after the ESP32 starts; never later than boot_quiet_max_s). Then one status poll.
+          if (id(boot_quiet)) {
+            const uint32_t now = millis();
+            const uint32_t since_probe = now - id(last_probe_ms);
+            const bool done = (id(probe_count) >= ${boot_probes} && since_probe >= ${boot_quiet_after_s} * 1000UL) ||
+                              (id(probe_count) > 0 && id(probe_count) < ${boot_probes} && since_probe >= 12000UL) ||
+                              (id(probe_count) == 0 && now - id(quiet_start_ms) >= ${boot_quiet_noprobe_s} * 1000UL) ||
+                              (now - id(quiet_start_ms) >= ${boot_quiet_max_s} * 1000UL);
+            if (done) {
+              id(boot_quiet) = false;
+              id(boot_g0_pending) = true;
+              id(boot_quiet_end_ms) = now;
+              if (id(probe_count) == 0) ESP_LOGI("spa", "ESP32-only restart: ESP32 starting to talk");
+              else ESP_LOGI("spa", "Controller sent %d \044F2 probes, last one %d s ago: ESP32 starting to talk", id(probe_count), (int) (since_probe / 1000UL));
+              id(neo_send)->execute(std::string("\044G0,0,!,AA,55"));
+            }
+          } else if (id(boot_g0_pending) && millis() - id(boot_quiet_end_ms) > 5000UL) {
+            // no reply to the first poll: check the clock anyway
+            id(boot_g0_pending) = false;
+            id(clock_poll_due_ms) = millis() + ${clock_after_g0_s} * 1000UL;
+          }
+          // can_update_clock: true Clock Set Delay seconds after priming has ended (counted from when priming ended, or from the first
+          // status frame that shows no priming after an ESP32-only restart); false again at every ESP32 start and spa reboot
+          if (!id(can_update_clock) && id(g0_seen)) {
+            const uint32_t now = millis();
+            if (id(priming)) {
+              id(clock_arm_ms) = 0;
+            } else if (id(last_g0_ms) != 0 && (int32_t) (id(last_g0_ms) - id(clock_reset_ms)) > 0) {
+              if (id(clock_arm_ms) == 0) {
+                const bool ended_after_reset = id(prime_end_ms) != 0 && (int32_t) (id(prime_end_ms) - id(clock_reset_ms)) > 0;
+                id(clock_arm_ms) = ended_after_reset ? id(prime_end_ms) : now;
+                if (id(clock_arm_ms) == 0) id(clock_arm_ms) = 1;
+              }
+              const uint32_t delay_s = (uint32_t) id(clock_set_delay).state;
+              if (now - id(clock_arm_ms) >= delay_s * 1000UL) {
+                id(can_update_clock) = true;
+                ESP_LOGI("spa", "Clock updates allowed: priming ended %d s ago (Clock Set Delay %d s)", (int) ((now - id(clock_arm_ms)) / 1000UL), (int) delay_s);
+                if (id(clock_sync_enabled)) id(clock_poll_due_ms) = now + 1000;
+              }
+            }
+          }
+          // clock poll: due clock_after_g0_s after the first status reply, clock_verify_s after a
+          // set, else every clock_poll_s after the last poll. Waits while "Wait until priming finishes" holds the polls back.
+          if (id(clock_poll_due_ms) != 0 && millis() > id(clock_poll_due_ms) && !id(prime_hold) && id(can_update_clock)) {   // no clock frame at all until the Clock Set Delay has passed
+            id(clock_poll_due_ms) = millis() + ${clock_poll_s} * 1000UL;
+            if (!id(learn_on) && !id(listen_only)) {
+              id(clock_poll_ms) = millis();
+              id(neo_send)->execute(std::string("\044G2,0,!,AA,55"));
             }
           }
           // record a spa reboot once the time is known, back-dated to when it was seen
@@ -1859,29 +2103,15 @@ interval:
                                       (millis() - id(spa_boot_seen_ms)) / 1000;
             id(spa_boot_seen_ms) = 0;
           }
-          if (id(clock_sync_pending) && !id(learn_on) && !id(prime_hold) &&
-              millis() > id(clock_sync_due_ms) &&
-              id(ha_time).now().is_valid()) {
-            id(clock_sync_pending) = false;
-            if (id(listen_only)) {
-              // dropped for good, so nothing is sent the moment Listen Only Mode is turned off
-              ESP_LOGW("spa", "Spa clock not sent: Listen Only Mode is on (it overrides Sync Spa Clock)");
-            } else {
-              ESP_LOGI("spa", "Spa restarted or its clock is not set: sending the time");
-              id(set_clock_a)->execute();
-            }
-          }
 
-  - interval: 60s
+  - interval: 10min
     then:
-      - logger.log:
-          level: DEBUG
-          tag: spa
-          format: "Stats: rx=%d bad=%d unknown=%d tx=%d queued=%d reads queued=%d read timeouts=%d replies dropped=%d"
-          args: [ id(packet_count), id(bad_packet_count),
-                  id(unknown_msg_count), id(tx_count),
-                  (int) id(tx_queue).size(), (int) id(read_queue).size(),
-                  id(a4_timeouts), id(a4_dropped) ]
+      - lambda: |-
+          // the interval also fires once at start-up: skip that, the first line comes after about 10 minutes
+          if (millis() < 480000UL) return;
+          ESP_LOGI("spa", "Stats: rx=%d bad=%d unknown=%d tx=%d queued=%d reads queued=%d read timeouts=%d replies dropped=%d",
+                   id(packet_count), id(bad_packet_count), id(unknown_msg_count), id(tx_count),
+                   (int) id(tx_queue).size(), (int) id(read_queue).size(), id(a4_timeouts), id(a4_dropped));
 
 # =====================================================================
 #  Climate
@@ -1945,8 +2175,7 @@ switch:
       - lambda: id(pump1_goto)->execute(2);
     turn_off_action:
       - lambda: |-
-          if (id(pump1_state) == 2) id(pump1_goto)->execute(0);
-          else if (id(pump1_state) == 1) ESP_LOGI("spa", "Jet 1: switched off while at Low, nothing pressed");
+          if (id(pump1_state) == 2) id(pump1_goto)->execute(0);   // at Low (recirculation) there is nothing to press
   - platform: template
     # What it does: Tub light on/off (panel Light key; the spa has one key for toggling).
     name: "Light"
@@ -1990,9 +2219,9 @@ switch:
 
   # Learning Mode: for working out how another spa reports things. While on, the ESP32 sends ONLY status requests
   # ($G0,0 every learn_poll_s, every 15th one $G7,0): no reads, clock sync, read-backs or keys from HA (keys are refused with a log line).
-  # It logs each changed $G0 frame and one "LEARN MODE: ... field X changed from Y to Z. Bits changed: 0x.." line per field
-  # (INFO, tag "learn"), skipping the bits in learn_ignore_masks. Type what you will press
-  # in Learn Note first to see what changed the last time with that note. Start from a clean slate (see the log line).
+  # It logs the first status frame and each changed one ("Recd Status Msg: ...") and one "Change in ... status: Field X changed
+  # from Y to Z. Bits changed: 0x.." line per field (INFO, tag "learn"), skipping the bits in learn_ignore_masks.
+  # Start from a clean slate (see the log line).
   # Kept in flash across reboots (Tim, 2026-12-23): a WARN at boot says when it is ON. Listen Only Mode overrides it (nothing is sent).
   # (If Log Level is WARN or ERROR the lines are hidden.)
   - platform: template
@@ -2009,6 +2238,8 @@ switch:
           id(read_queue).clear();
           id(learn_session)++;
           ESP_LOGI("learn", "LEARNING MODE ON: sending no commands (status polling only), logging status changes. Press panel buttons now.");
+          ESP_LOGI("learn", "Status format is: <type>,<constant>,<F1>,<F2>,<F3>,<F4>,<F5>,<F6>   Ex: \"\044G0,0,00,01,00,10,64,00\"");
+          ESP_LOGI("learn", "Announcement format is: \"<type>,<constant>,<count>,<register>,<data>\"  Ex: \044A7,0,01,95,00  (hex)");
           ESP_LOGI("learn", "LEARN MODE: Start from a clean slate: setpoint well below current water temp, all pumps, recirculation and light off, no filter cycle running.");
           if (!id(bus_ok)) {
             ESP_LOGI("learn", "LEARN MODE: Clean slate not checked: the spa is not answering");
@@ -2080,19 +2311,21 @@ switch:
       - lambda: id(neo_send)->execute(std::string("\044A9,1,01,74,00,!,AA,55"));
 
   - platform: template
-    # What it does: On = the ESP32 sets the spa clock from HA time when the ESP32 starts, after the spa restarts, and at the
-    # hourly check when it is clock_drift_s or more out. Off = the ESP32 never sets the clock.
+    # What it does: On = the ESP32 checks the spa clock with a $G2 poll (${clock_after_g0_s} s after the spa's first status reply at start-up,
+    # then every ${clock_poll_s} s) and sets it from HA time when it is not set, ${clock_drift_s} s or more out, or on the wrong day. Off = the ESP32 never sets the clock.
     name: "Sync Spa Clock"
     entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
     lambda: return id(clock_sync_enabled);
     turn_on_action:
-      - lambda: id(clock_sync_enabled) = true;
-    turn_off_action:
       - lambda: |-
-          id(clock_sync_enabled) = false;
-          id(clock_sync_pending) = false;
+          id(clock_sync_enabled) = true;
+          // A user turning the switch on checks the clock now. At ESP32 start-up the restored ON runs this action too:
+          // leave the first poll to the quiet start-up then.
+          if (!id(boot_quiet) && !id(boot_g0_pending)) id(clock_poll_due_ms) = millis() + 2000;
+    turn_off_action:
+      - lambda: id(clock_sync_enabled) = false;
 
   - platform: template
     # What it does: On = while the spa is priming (about 4 min after power-up), the ESP32 sends only the $G0 status polls. Everything else
@@ -2104,8 +2337,47 @@ switch:
     lambda: return id(prime_wait_enabled);
     turn_on_action:
       - lambda: id(prime_wait_enabled) = true;
+      # Save to flash now (see Listen Only Mode): a spa power cycle within a minute would otherwise lose the change.
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
     turn_off_action:
       - lambda: id(prime_wait_enabled) = false;
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
+
+  - platform: template
+    # What it does: On = when the controller asks "WiFi module there?" ($F2,0, seen at every spa boot), the ESP32 answers $F2,0,6E about 0.25 s later,
+    # as a real WiFi module does, so the controller believes one is plugged in. Off = no answer (default). Never answers in Listen Only or Learning Mode.
+    name: "Simulate WiFi Module"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    lambda: return id(simulate_module);
+    turn_on_action:
+      - lambda: id(simulate_module) = true;
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
+    turn_off_action:
+      - lambda: id(simulate_module) = false;
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
+
+  - platform: template
+    # What it does: On = the ESP32 reads the spa's settings registers at start-up and every 10 minutes (default). Off = no scheduled settings reads,
+    # so after boot the ESP32 sends only status and clock polls. A test aid; settings then update only from the spa's own announcements.
+    name: "Register Load"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    lambda: return id(auto_reads_enabled);
+    turn_on_action:
+      - lambda: id(auto_reads_enabled) = true;
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
+    turn_off_action:
+      - lambda: id(auto_reads_enabled) = false;
+      - delay: 1500ms
+      - lambda: global_preferences->sync();
 
 select:
   # Log level at run time, up to the compiled level (DEBUG). Remembered across reboots (kept in flash);
@@ -2405,6 +2677,22 @@ datetime:
 
 number:
   - platform: template
+    # What it does: Seconds to wait after priming ends before the ESP32 may set the spa clock (Sync Spa Clock). The wait starts again at every
+    # ESP32 start and spa reboot. Clock polls (reads) still run during the wait. 0 = as soon as priming has ended. Default ${clock_set_delay_default_s}.
+    name: "Clock Set Delay"
+    id: clock_set_delay
+    icon: mdi:timer-sand
+    entity_category: config
+    unit_of_measurement: s
+    min_value: 0
+    max_value: 3600
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${clock_set_delay_default_s}
+
+  - platform: template
     # What it does: How many days a filter lasts before "Filter Change Required" turns on (default ${filter_change_default_days}).
     name: "Filter Change Frequency"
     id: filter_change_days
@@ -2444,10 +2732,6 @@ number:
     set_action:
       - lambda: |-
           const int v = (int) x;
-          if (std::string("${energy_interval_command}") == "UNCONFIRMED") {
-            ESP_LOGW("spa", "PRETEND WRITE: Energy Interval -> %d min (command unconfirmed, nothing sent; suggested ${energy_interval_suggested_min} min)", v);
-            return;
-          }
           char f[48];
           const char *tpl = "${energy_interval_command}";   // "\044A9,1,01,59,%02X,!,AA,55": register 0x59 = minutes in hex
           snprintf(f, sizeof(f), tpl, v);
@@ -2823,28 +3107,6 @@ binary_sensor:
     lambda: if (id(packet_count) == 0) return {}; return (id(mode_raw) & 0x02) != 0;
 
   - platform: template
-    name: "Heating Without Pump Alert"   # heater on for 60 s with no pump running (recirculate, Jet 1, Jet 2)
-    id: bs_potential_overheat
-    icon: mdi:alert
-    device_class: problem
-    on_press:
-      - lambda: |-
-          ESP_LOGW("spa", "Heating Without Pump ON: heater stage %d, no pump running for ${heater_no_pump_s} s", (int) id(heater_stage));
-    on_release:
-      - lambda: |-
-          ESP_LOGI("spa", "Heating Without Pump cleared");
-    lambda: |-
-      static uint32_t since = 0;
-      if (!id(bus_ok)) { since = 0; return {}; }
-      const bool pumps = id(pump_recirc) || id(pump1) || id(pump2);
-      if (id(heater_stage) > 0 && !pumps) {
-        if (since == 0) since = millis();
-        return millis() - since >= ${heater_no_pump_s} * 1000UL;
-      }
-      since = 0;
-      return false;
-
-  - platform: template
     name: "Recirculation Failure Alert"   # priming ended and no pump started within 60 s; or a filter cycle / mandatory recirculation runs without a pump for 60 s
     id: bs_recirc_failure
     icon: mdi:alert
@@ -3020,17 +3282,6 @@ binary_sensor:
     lambda: |-
       return id(last_ack_ms) > 0 && (millis() - id(last_ack_ms)) < ${ack_ok_s} * 1000UL;
 
-text:
-  - platform: template
-    # What it does: A label you type before pressing a panel button in Learning Mode; the log then compares with the last time you used the same label.
-    name: "Learn Note"
-    id: learn_note_text
-    mode: text
-    optimistic: true
-    restore_value: true
-    max_length: 40
-    entity_category: config
-
 text_sensor:
   # What it does: The highest severity among the active included alarms: None, Reminder, Warning or Critical. Updated within 1 s of a change.
   - platform: template
@@ -3056,6 +3307,27 @@ text_sensor:
       if (v == last && millis() - sent_ms < ${refresh_s} * 1000UL) return {};
       last = v; sent_ms = millis();
       return v;
+
+  - platform: template
+    # What it does: The spa's own clock as mm-dd-yy hh:mm am|pm. It is read from the controller (a clock poll, every 5 min) and counted forward
+    # by the ESP32 in between. "Not set" = the controller has not had its clock set since power-up. Unknown until the first clock reply.
+    name: "Spa Clock"
+    icon: mdi:clock-outline
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: |-
+      if (id(spa_clock_ms) == 0) return {};
+      if (id(spa_f5) == 9) return std::string("Not set");
+      // pure date arithmetic on the spa's own fields (no time zone involved)
+      ESPTime x{};
+      x.year = 2000 + id(spa_year); x.month = id(spa_month); x.day_of_month = id(spa_day);
+      x.hour = id(spa_hour); x.minute = id(spa_minute); x.second = id(spa_second);
+      x.recalc_timestamp_utc(false);
+      ESPTime t = ESPTime::from_epoch_utc(x.timestamp + (time_t) ((millis() - id(spa_clock_ms)) / 1000UL));
+      char b[24];
+      snprintf(b, sizeof(b), "%02d-%02d-%02d %02d:%02d %s", t.month, t.day_of_month, t.year % 100,
+               t.hour % 12 == 0 ? 12 : t.hour % 12, t.minute, t.hour < 12 ? "am" : "pm");
+      return std::string(b);
 
   - platform: template
     name: "Clock Format"

@@ -1,5 +1,5 @@
-// neo_frame_text.h - plain-English text for RS-485 frames, for the ESP log. LOG TEXT ONLY: it changes no behaviour,
-// so the calls can be removed without affecting entities or alarms. Protocol notes: docs/neo-protocol.md.
+// neo_frame_text.h - plain-English text for RS-485 frames, for the ESP log, plus neo_note (the boot record). LOG TEXT ONLY:
+// it changes no behaviour, so the calls can be removed without affecting entities or alarms. Protocol notes: docs/neo-protocol.md.
 #pragma once
 #include <string>
 #include <cstdio>
@@ -12,6 +12,21 @@ struct NeoState {
   bool light, pump1_low, pump1_high, pump2_on, celsius;
   int pump2_panel_button;   // panel key code of pump 2 (substitution pump2_panel_button)
 };
+
+// Boot record: remember what the ESP32 did and saw in its first 3 minutes (at most 40 notes), so it can be printed again
+// when a log client connects. The log capture needs 25-30 s to reconnect after a reboot and misses that time.
+static void neo_note(std::vector<std::string> &notes, uint32_t ms, const std::string &text) {
+  if (ms > 120000UL || notes.size() >= 120) return;
+  char t[16];
+  snprintf(t, sizeof(t), "+%.1fs ", ms / 1000.0);
+  notes.push_back(std::string(t) + text);
+}
+
+// A frame without its constant ending, for the log: "$S3,0,5F,!,AA,55" -> "$S3,0,5F".
+static std::string neo_short(const std::string &f) {
+  size_t e = f.find(",!,");
+  return e == std::string::npos ? f : f.substr(0, e);
+}
 
 static std::vector<std::string> neo_fields(const std::string &f) {
   std::vector<std::string> v;
@@ -45,7 +60,7 @@ static const char *neo_reg_name(int r) {
     case 0x73: return "temperature units";
     case 0x74: return "rotate view";
     case 0x75: return "language";
-    case 0x7E: return "WiFi module present (inferred)";
+    case 0x7E: return "WiFi module present";
     case 0x86: return "panel lock";
     case 0x87: return "No Heat Time";
     case 0x95: return "register 0x95 (menu opened)";
@@ -63,7 +78,7 @@ static std::string neo_value_text(int reg, const std::string &hex, bool celsius)
     if (reg == 0x86) return v == 0 ? "Off" : v == 1 ? "Panel" : v == 2 ? "Temp" : v == 3 ? "Menu" : hex;
     if (reg == 0x5C) return v ? "24-hour" : "12-hour";
     if (reg == 0x5E) {
-      if (celsius) snprintf(b, sizeof(b), "%.1f C", v / 2.0f); else snprintf(b, sizeof(b), "%d F", v);
+      if (celsius) snprintf(b, sizeof(b), "%.1fC", v / 2.0f); else snprintf(b, sizeof(b), "%dF", v);
       return b;
     }
   }
@@ -102,7 +117,7 @@ static std::string neo_frame_text(const std::string &frame, bool tx, const NeoSt
   std::vector<std::string> f = neo_fields(frame);
   if (f.empty()) return "Frame";
   const std::string &t = f[0];
-  char b[160];
+  char b[256];
   if (t == "$A0" && f.size() >= 3) {
     if (f[2] == "07") return tx ? (st.light ? "Turning light off" : "Turning light on") : "Light key pressed (app/panel)";
     if (f[2] == "00") {
@@ -117,8 +132,8 @@ static std::string neo_frame_text(const std::string &frame, bool tx, const NeoSt
   }
   if (t == "$S3" && f.size() >= 3) {
     int v = (int) strtol(f[2].c_str(), NULL, 16);
-    if (st.celsius) snprintf(b, sizeof(b), "%s temperature to %.1f C", tx ? "Setting" : "Request: set", v / 2.0f);
-    else snprintf(b, sizeof(b), "%s temperature to %d F", tx ? "Setting" : "Request: set", v);
+    if (st.celsius) snprintf(b, sizeof(b), "%s temperature to %.1fC", tx ? "Setting" : "Request: set", v / 2.0f);
+    else snprintf(b, sizeof(b), "%s temperature to %dF", tx ? "Setting" : "Request: set", v);
     return b;
   }
   if (t == "$S4" && f.size() >= 3) {
@@ -140,19 +155,39 @@ static std::string neo_frame_text(const std::string &frame, bool tx, const NeoSt
              (int) strtol(f[2].c_str(), NULL, 16));
     return b;
   }
+  if (t == "$A7" && f.size() >= 5) {
+    // every $A7 announcement is one line: "Recd $A7 Announcement <meaning> (0xNN - 0xNN)"; a boot dump block has no meaning
+    const int len = (int) strtol(f[2].c_str(), NULL, 16), reg = (int) strtol(f[3].c_str(), NULL, 16);
+    if (len > 5) { snprintf(b, sizeof(b), "Recd $A7 Announcement: Boot dump (0x%02X - 0x%02X)", reg, reg + len - 1); return b; }
+    std::string m;
+    for (int i = 0; i < len && (size_t) (2 * i + 2) <= f[4].size(); i++) {
+      const int addr = reg + i;
+      const int v = (int) strtol(f[4].substr(2 * i, 2).c_str(), NULL, 16);
+      if (i) m += ", ";
+      if (addr == 0x7E) m += v ? "WiFi module present" : "WiFi module not present";
+      else m += neo_setting_name(addr) + " = " + neo_byte_text(addr, v, st.celsius);
+    }
+    if (len > 1) snprintf(b, sizeof(b), "Recd $A7 Announcement: %s (0x%02X - 0x%02X)", m.c_str(), reg, reg + len - 1);
+    else snprintf(b, sizeof(b), "Recd $A7 Announcement: %s (0x%02X)", m.c_str(), reg);
+    return b;
+  }
   if ((t == "$A9" || t == "$A7") && f.size() >= 5) {
     int len = (int) strtol(f[2].c_str(), NULL, 16), reg = (int) strtol(f[3].c_str(), NULL, 16);
     const char *n = neo_reg_name(reg);
     if (t == "$A7" && len > 5) { snprintf(b, sizeof(b), "Register Dump 0x%02X-0x%02X (%d bytes)", reg, reg + len - 1, len); return b; }
-    snprintf(b, sizeof(b), "%s %s = %s", t == "$A9" ? (tx ? "Writing" : "Request: write") : "Register Update:",
-             n ? n : ("register 0x" + f[3]).c_str(), neo_value_text(reg, f[4], st.celsius).c_str());
+    char loc[24] = "";   // an unnamed register is already shown by its address
+    if (n) snprintf(loc, sizeof(loc), " (reg 0x%02X)", reg);
+    std::string rn = n ? n : ("register 0x" + f[3]);
+    if (!rn.empty()) rn[0] = toupper((unsigned char) rn[0]);
+    snprintf(b, sizeof(b), "%s %s = %s%s", t == "$A9" ? (tx ? "Writing" : "Request: write") : "Register update:",
+             rn.c_str(), neo_value_text(reg, f[4], st.celsius).c_str(), loc);
     return b;
   }
   if (t == "$H6") return "ACK";
   if (t == "$G0") return f.size() > 2 ? "Status Update" : "Status Request";
-  if (t == "$G1") return "Controller Info";
+  if (t == "$G1") return "Controller broadcast, purpose unknown";
   if (t == "$G2") return f.size() > 2 ? "Spa Clock" : "Clock Request";
-  if (t == "$G7") return f.size() > 2 ? "Setpoint Reply" : "Setpoint Request";
+  if (t == "$G7") return f.size() > 2 ? "Setpoint Reply" : "Getting setpoint";
   if (t == "$S1" && f.size() >= 3) return f[2] == "01" ? "Setting units to Celsius" : "Setting units to Fahrenheit";
   if (t == "$G8") return f.size() > 2 ? "Heat Mode Reply" : "Heat Mode Request";
   if (t == "$G3" || t == "$G5") return f.size() > 2 ? "Poll Reply" : "Poll from WiFi module";
