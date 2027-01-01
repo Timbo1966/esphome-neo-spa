@@ -1438,7 +1438,11 @@ interval:
                     // first time it is seen (per field, per ESP32 run). Known bits per field (F number):
                     // F1 mode 0x53 (0x02 = overheat has its own sensor), F2 pumps 0x03, F3 acc 0xC0,
                     // F4 heat 0xD1, F6 filter 0xFB. F5 is the temperature.
-                    static const uint8_t known[7] = {0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    uint8_t known[7] = {0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    // The configured pump bits count as known too (pump1_/pump2_status_field and _bitmask),
+                    // so a tub whose Jet 2 is F2 bit 0x04 does not raise a false "Unknown Status Bits".
+                    if (${pump1_status_field} >= 1 && ${pump1_status_field} <= 6) known[${pump1_status_field}] |= (uint8_t) (${pump1_status_bitmask});
+                    if (${pump2_status_field} >= 1 && ${pump2_status_field} <= 6) known[${pump2_status_field}] |= (uint8_t) (${pump2_status_bitmask});
                     static uint8_t last_unk[7] = {0, 0, 0, 0, 0, 0, 0};
                     if (f >= 1 && f <= 6) {
                       const uint8_t unk = ((uint8_t) v) & ~known[f];
@@ -1856,7 +1860,11 @@ interval:
                     id(priming)  ? "yes" : "no");
                   {
                     // overheat is mode bit 1 (0x02); any set bit that the docs do not list is named after its field
-                    static const uint8_t known[7] = {0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    uint8_t known[7] = {0, 0x53, 0x03, 0xC0, 0xD1, 0xFF, 0xFB};
+                    // The configured pump bits count as known too (pump1_/pump2_status_field and _bitmask),
+                    // so a tub whose Jet 2 is F2 bit 0x04 does not raise a false "Unknown Status Bits".
+                    if (${pump1_status_field} >= 1 && ${pump1_status_field} <= 6) known[${pump1_status_field}] |= (uint8_t) (${pump1_status_bitmask});
+                    if (${pump2_status_field} >= 1 && ${pump2_status_field} <= 6) known[${pump2_status_field}] |= (uint8_t) (${pump2_status_bitmask});
                     static const char *const fname[7] = {"", "mode", "pumps", "acc", "heat", "temp", "filter"};
                     char unk[96] = "";
                     size_t un = 0;
@@ -3091,7 +3099,7 @@ binary_sensor:
   # circulation pump never started after priming; the temperature then froze and jets/light were ignored).
   # Each one is ON only while the condition holds; Home Assistant raises a critical alarm when one turns ON.
   - platform: template
-    name: "Unknown Status Bits Alert"   # an undocumented bit in a $G0 field was seen in the last ${unknown_bits_s} s (the WARN log names it)
+    name: "Unknown Status Bits Alert"   # What it does: on when an undocumented bit (the configured pump 1 and pump 2 bits do not count); an undocumented bit in a $G0 field was seen in the last ${unknown_bits_s} s (the WARN log names it)
     id: bs_unknown_bits
     icon: mdi:alert
     device_class: problem
