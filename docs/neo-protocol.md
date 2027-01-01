@@ -268,46 +268,46 @@ Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Pump 1 low, light on, heati
 
 ##### **`F1: (mode)`**
 
-| Mask | Bit  | Name      | Access | Reset | Description                                                  |
-| ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
-| 0x80 | 7    | Unknown   | R      | 0     | PUMP2-RELATED (seen on Adam's spa) pumps 01 heater stage 2   |
-| 0x40 | 6    | SERENITY  | R      | 0     | Serenity mode. Always set together with bit 4.               |
-| 0x20 | 5    | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x10 | 4    | SERENTITY | R      | 0     | Serenity mode. Always set together with bit 6. Why it takes two bits is unknown. |
-| 0x08 | 3    | Unknown   | R      | 0     | PUMP2-RELATED (seen on Adam's spa) pumps 01 heater stage 0   |
-| 0x04 | 2    | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x02 | 1    | OVERHEAT  | R      | 0     | Heater Overheat                                              |
-| 0x01 | 0    | PRIME     | R      | 1     | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
+| Mask | Bit  | Name      | Description                                                  |
+| ---- | ---- | --------- | ------------------------------------------------------------ |
+| 0x80 | 7    | Heat_High (Adam) | Heater on High (seen on Adam's spa) pumps 01 heater stage 2   |
+| 0x40 | 6    | SERENITY  | Serenity mode. Always set together with bit 4.               |
+| 0x20 | 5    | Unknown   | Never seen set.                                              |
+| 0x10 | 4    | SERENTITY | Serenity mode. Always set together with bit 6. Why it takes two bits is unknown. |
+| 0x08 | 3    | Heat_Low (Adam) | Heater on Low (seen on Adam's spa) pumps 01 heater stage 0   |
+| 0x04 | 2    | Unknown   | Never seen set.                                              |
+| 0x02 | 1    | OVERHEAT  | Heater Overheat                                              |
+| 0x01 | 0    | PRIME     | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
 
 Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, 
 
 ##### `F2: (pumps)`
 
-| Mask | Bit  | Name      | Access | Reset | Description                                                  |
-| ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
-| 0xF8 | 7‑3  | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x04 | 2    | PUMP2     | R      | 0     | Pump 2 running, on tubs with a real second pump (reported by another owner). |
-| 0x02 | 1    | Pump1_HIGH | R      | 0     | Pump 1 running at high speed.                          |
-| 0x01 | 0    | Pump1_LOW  | R      | 0     | Pump 1 running at low speed (Recirculation Active). The spa controls this by itself. |
+| Mask | Bit  | Name      | Description                                                  |
+| ---- | ---- | --------- | ------------------------------------------------------------ |
+| 0xF8 | 7‑3  | Unknown   | Never seen set.                                              |
+| 0x04 | 2    | PUMP2     | Pump 2 running, on tubs with a real second pump (reported by another owner). |
+| 0x02 | 1    | Pump1_HIGH | Pump 1 running at high speed.                          |
+| 0x01 | 0    | Pump1_LOW  | Pump 1 running at low speed (Recirculation Active). The spa controls this by itself. |
 
 ##### `F3: (accessories)`
 
-| Mask | Bit  | Name    | Access | Reset | Description                                                  |
-| ---- | ---- | ------- | ------ | ----- | ------------------------------------------------------------ |
-| 0x80 | 7    | LIGHT   | R      | 0     | Light on                                                     |
-| 0x40 | 6    | OZONE   | R      | 1     | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor) |
-| 0x3F | 5‑0  | Unknown | R      | 0     | Never seen set.                                              |
+| Mask | Bit  | Name    | Description                                                  |
+| ---- | ---- | ------- | ------------------------------------------------------------ |
+| 0x80 | 7    | LIGHT   | Light on                                                     |
+| 0x40 | 6    | OZONE   | Ozone generator running. The spa runs it on its own schedule; read only (reported as the Ozone sensor) |
+| 0x3F | 5‑0  | Unknown | Never seen set.                                              |
 
 ##### `F4: (heat)`
 
-| Mask | Bit  | Name     | Access | Reset | Description                                                  |
-| ---- | ---- | -------- | ------ | ----- | ------------------------------------------------------------ |
-| 0x80 | 7    | HEAT_LOW | R      | 0     | Heater on at low power (110V, one element active, one bar on the panel) |
-| 0x40 | 6    | AT_TEMP  | R      | 0     | Water is at or above the setpoint.                           |
-| 0x20 | 5    | Unknown  | R      | 0     | Never seen set.                                              |
-| 0x10 | 4    | Unknown  | R      | 1     | Always set so far.                                           |
-| 0x0E | 3‑1  | Unknown  | R      | 0     | Never seen set.                                              |
-| 0x01 | 0    | OPTION   | R      | 0     | Option output on (on some spas this is actually pump 2)      |
+| Mask | Bit  | Name     | Description                                                  |
+| ---- | ---- | -------- | ------------------------------------------------------------ |
+| 0x80 | 7    | HEAT_LOW | Heater on at low power (110V, one bar on the panel) |
+| 0x40 | 6    | AT_TEMP  | Water is at or above the setpoint.                           |
+| 0x20 | 5    | Unknown  | Never seen set.                                              |
+| 0x10 | 4    | Unknown  | Always set so far.                                           |
+| 0x0E | 3‑1  | Unknown  | Never seen set.                                              |
+| 0x01 | 0    | OPTION   | Option output on (on some spas this is actually pump 2)      |
 
 Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Pump 2 on.
 
@@ -325,7 +325,7 @@ Bits 0-5 say what is cycle is running; bits 6 and 7 belong to the heater.
 
 | Mask | Bit  | Name            | Status    | Description                                                  |
 | ---- | ---- | --------------- | --------- | ------------------------------------------------------------ |
-| 0x80 | 7    | HEAT_HIGH       | Confirmed | Heater on at full power (220 V, both elements active, three bars on the panel).<br />  (Why is this in the "filter" field?) |
+| 0x80 | 7    | HEAT_HIGH       | Confirmed | Heater on at full power (220 V, three bars on the panel).<br />  (Why is this in the "filter" field?) |
 | 0x40 | 6    | Unknown         | Seen      | On for up to about 40 s while the heater steps up from start-up to full power. Meaning unknown. ***THIS SHOULD BE LOOKED AT FURTHER AND MAY INDICATE HEATER ON LOW POWER, PERHAPS IN CONJUNCTION WITH F4 BIT7*** |
 | 0x20 | 5    | FC4             | Confirmed | Filter cycle 4 running.                                      |
 | 0x10 | 4    | FC3             | Confirmed | Filter cycle 3 running.                                      |
@@ -426,16 +426,16 @@ Expected Reply: `$A4,0,<r0><r1>...<r9>`
 
 Simulates key presses on top panel
 
-**Send**: `$A0,0,<control>`	(hex)
+**Send**: `$A0,0,<command>`	(hex)
 **Expected reply**: a `$G0` status frame with the changed bit. No `$A7`, since controls aren't settings.
 
-| Control | Action | Change in the `$G0` reply | Notes |
+| Command (hex) | Action | Change in the `$G0` reply | Notes |
 |---|---|---|---|
 | `00` | Pump 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed |
-| `01` | Pump 2 toggle | confirmed by Adam |
+| `01` | Pump 2 toggle | | confirmed by Adam |
+| `02`-`06` | unknown | | seen on the top-panel RJ45 bus, unidentified |
 | `07` | Light toggle | `<acc>` bit 0x80 | Confirmed |
 | `08` | Option toggle (alternative Pump 2) | `<heat>` bit 0x01 | Confirmed |
-| `02`-`06` | seen on the top-panel RJ45 bus, unidentified | | Unknown |
 
 Examples:
 - Light on (from off): `$A0,0,07` -> `$G0,0,00,00,80,10,66,00` (light bit set).
@@ -1144,10 +1144,16 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
 
 | `$G1` byte | Seen (this tub / old board) | Compared with `$G0` | Reading |
 |---|---|---|---|
-| F1 | `02` / `06` | `<pumps>` (F2): `0x01` recirculation, `0x02` Pump 1, `0x04` = the second-pump bit another owner reports | This tub has Pump 1 only. The old board also had a second pump. |
+| F1 | `02` / `06` | `<pumps>` (F2): `0x01` Pump 1 low (recirculation), `0x02` Pump 1 high, `0x04` Pump 2 (on tubs that report Pump 2 here, as another owner does) | Both boards have Pump 1 with two speeds and a Pump 2. On this tub, Pump 2 is the Option output in F4 (`0x01`), not F2 `0x04`. The old board's `06` includes `0x04`, and this tub's `02` does not. Guess: `0x04` says Pump 2 is reported in F2 instead of F4. |
 | F2 | `C0` / `C0` | `<acc>` (F3): `0x80` light, `0x40` ozone generator | Light and ozone fitted. `C0` is exactly those two bits. |
-| F3 | `51` / `80` | `<heat>` (F4): known bits `D1` = `0x80` heater full power, `0x40` heater going to full power, `0x10` unknown, `0x01` Option output (Pump 2 here) | `51` and `80` are both subsets of `D1`. |
+| F3 | `51` / `80` | `<heat>` (F4): `0x80` heater low, `0x40` at temperature, `0x10` unknown (always set so far), `0x01` Option output (Pump 2 on this tub) | `51` = `0x40` + `0x10` + `0x01`. `80` = heater low only. Both are subsets of `D1`. |
 
-Does not fit cleanly: `51` leaves out `0x80`, which does occur in `$G0`; the mode byte (F1 of `$G0`) has no matching `$G1` byte; and with only two boards seen, a coincidence is possible.
+Does not fit cleanly:
+- `51` leaves out `0x80` (heater low), which does occur in `$G0`.
+- The mode byte (F1 of `$G0`) has no matching `$G1` byte.
+- Heater high (F6 bit `0x80` of `$G0`) has no matching `$G1` byte either.
+- With only two boards seen, a coincidence is possible.
 
-Ways to test: get `$G1` from other owners (a real second pump should show `06`, no ozone should change `C0`); log the `$G1` masks next to the `$G0` bits seen set, and check that no `$G0` bit is ever set outside its mask.
+Ways to test:
+- Get `$G1` from other owners. A tub that reports Pump 2 in F2 should show `06`, and a tub without ozone should change `C0`.
+- Log the `$G1` masks next to the `$G0` bits seen set, and check that no `$G0` bit is ever set outside its mask.
