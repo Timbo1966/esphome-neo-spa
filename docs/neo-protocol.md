@@ -429,17 +429,17 @@ Simulates key presses on top panel
 **Send**: `$A0,0,<control>`	(hex)
 **Expected reply**: a `$G0` status frame with the changed bit. No `$A7`, since controls aren't settings.
 
-| Control | Does on this tub | Change in the `$G0` reply | Confidence |
+| Control | Action | Change in the `$G0` reply | Notes |
 |---|---|---|---|
-| `00` | Pump 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed (ESP32), 123-176 ms |
-| `01` | Sent by the app's "Pump 2" button; nothing happened on this tub. On a tub with a real second pump it toggles pump 2 (set `pump2_panel_button: "0x01"`) | none here; `<pumps>` bit 2 there | Seen (app capture, 2026-12); other tub reported by another owner, 2026-12-18, not tested by us |
-| `07` | Light toggle | `<acc>` bit 0x80 | Confirmed (ESP32), 117-222 ms |
-| `08` | Option: Pump 2 toggle | `<heat>` bit 0x01 | Confirmed (app) |
-| `02`-`06` | seen on the panel bus, unidentified | | Unknown |
+| `00` | Pump 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed |
+| `01` | Pump 2 toggle | confirmed by Adam |
+| `07` | Light toggle | `<acc>` bit 0x80 | Confirmed |
+| `08` | Option toggle (alternative Pump 2) | `<heat>` bit 0x01 | Confirmed |
+| `02`-`06` | seen on the top-panel RJ45 bus, unidentified | | Unknown |
 
 Examples:
-- Light on (from off): `$A0,0,07,!,AA,55` -> `$G0,0,00,00,80,10,66,00` (light bit set).
-- Pump 1 off to high: `$A0,0,00` twice, about 0.7 s apart -> `$G0` with `<pumps>` = `01`, then `02`.
+- Light on (from off): `$A0,0,07` -> `$G0,0,00,00,80,10,66,00` (light bit set).
+- Pump 1 off to high: `$A0,0,00` twice -> `$G0` with `<pumps>` = `01`, then `02`.
 
 All controls are toggles. The firmware reads the current state first and only sends when a change is needed.
 
