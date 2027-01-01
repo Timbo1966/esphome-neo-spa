@@ -33,12 +33,11 @@ The RJ-45 topside panel communication is covered separately in [neo-top-panel.md
 
 ### 1.3 Notes
 
-- Jet 1 is a two-speed pump (Jet 2 may also be two-speed in some configurations). Jet1 Low speed is commonly called "recirculate" because that's all it does. Control over Jet on low is limited, in most cases its controlled by the spa itself. For example, it's not possibleto heat without recirc running, as that would overheat and damage the heater.
+- Pump 1 is a two-speed pump (Pump 2 may also be two-speed in some configurations). Pump1 Low speed is commonly called "recirculate" because that's all it does. Control over Pump on low is limited, in most cases its controlled by the spa itself. For example, it's not possibleto heat without recirc running, as that would overheat and damage the heater.
 - In some tubs, Pump 2 is referred to as an "Option" pump. Other times it is just "Pump 2". The configuration is set by the manufacturer at build time.
-- Generally speaking, the code and docs say "pumpX"; "JetX" are the names on the Home Assistant entities only and may not map exactly in some cases. Tub configurations vary between models, so the pumps are set by three substitutions (in the wrapper):
 -  `pump2_panel_button`,  `pump2_status_field`, and `pump2_status_bitmask`. Be sure to edit them as needed for your configuration
 
-**Energy Interval** Every X minutes (as set in the spa configuration) the spa runs Jet 1 on low for about 60 s, with no ozone, no Jet 2 and no light, to get a fresh water temperature. The heater will start if needed to reach the setpoint. If not heating, and not in a Filter Cycle, the spa will not check the temperature until the next Energy Interval.  This is the Neo spa design, not this interface.  The Neo manual suggests 15 minutes for cold climates where the temp could be dropping quickly.  In warmer climates, an hour or more is fine.
+**Energy Interval** Every X minutes (as set in the spa configuration) the spa runs Pump 1 on low for about 60 s, with no ozone, no Pump 2 and no light, to get a fresh water temperature. The heater will start if needed to reach the setpoint. If not heating, and not in a Filter Cycle, the spa will not check the temperature until the next Energy Interval.  This is the Neo spa design, not this interface.  The Neo manual suggests 15 minutes for cold climates where the temp could be dropping quickly.  In warmer climates, an hour or more is fine.
 
 ---
 
@@ -254,14 +253,14 @@ Request the current spa status.
 Send: `$G0,0`
 Expected Reply: `$G0,0,<F1>,<F2>,<F3>,<F4>,<F5>,<F6>`
 
-Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heating, 98 °F, no filter cycle.
+Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Pump 1 low, light on, heating, 98 °F, no filter cycle.
 
 | Field | Name       | Format | Description                                 |
 | ----- | ---------- | ------ | ------------------------------------------- |
 | F1    | `<mode>`   | bitmap | Mode: Priming and Serenity, see below       |
 | F2    | `<pumps>`  | bitmap | Pump state, see below                       |
 | F3    | `<acc>`    | bitmap | Light and ozone, see below                  |
-| F4    | `<heat>`   | bitmap | Heater, at-temperature and Jet 2, see below |
+| F4    | `<heat>`   | bitmap | Heater, at-temperature and Pump 2, see below |
 | F5    | `<temp>`   | hex    | Current water temperature, see below        |
 | F6    | `<filter>` | bitmap | Filer & Heat, see below                     |
 
@@ -271,12 +270,13 @@ Example: `$G0,0,00,01,80,90,62,00,!,AA,55` = normal, Jet 1 low, light on, heatin
 
 | Mask | Bit  | Name      | Access | Reset | Description                                                  |
 | ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
-| 0x80 | 7    | Unknown   | R      | 0     | Never seen set.                                              |
+| 0x80 | 7    | Unknown   | R      | 0     | PUMP2-RELATED (seen on Adam's spa) pumps 01 heater stage 2   |
 | 0x40 | 6    | SERENITY  | R      | 0     | Serenity mode. Always set together with bit 4.               |
 | 0x20 | 5    | Unknown   | R      | 0     | Never seen set.                                              |
 | 0x10 | 4    | SERENTITY | R      | 0     | Serenity mode. Always set together with bit 6. Why it takes two bits is unknown. |
-| 0x0C | 3‑2  | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x02 | 1    | OVERHEAT  | R      | 0     | **Heater Overheat (probable).** Seen set once, as mode `03` (with PRIME) on 2026-12-12 from the 14:13 power-up until the next power cycle: the panel showed "Heater Overheat, press RETURN to exit" (RETURN did nothing), the circulation pump never started, the heater ran at full power for 8 s and tripped off, and keys from HA changed nothing. Cleared by a power cycle (2026-12-13 09:34; the next priming ended normally). Probable, not confirmed: it is the only `$G0` bit that differed in that state. The firmware's "Heater Overheat" binary sensor is `v & 0x02`.<br />**Heater Overheat (probable)** (seen 2026-12-12 16:30:32 and 16:30:38, in a spa that was not heating, ignoring keys, and showing "Heater Overheat" on the panel). The firmware tests the bits (`v & 0x01` for priming, `(v & 0x50) == 0x50` for Serenity, `v & 0x02` for Heater Overheat), not the whole byte, so extra bits do not hide them. |
+| 0x08 | 3    | Unknown   | R      | 0     | PUMP2-RELATED (seen on Adam's spa) pumps 01 heater stage 0   |
+| 0x04 | 2    | Unknown   | R      | 0     | Never seen set.                                              |
+| 0x02 | 1    | OVERHEAT  | R      | 0     | Heater Overheat                                              |
 | 0x01 | 0    | PRIME     | R      | 1     | Priming. Set for about 4 min after power-up, or until RETURN is pressed on the panel. |
 
 Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus bit 1, 
@@ -286,9 +286,9 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 | Mask | Bit  | Name      | Access | Reset | Description                                                  |
 | ---- | ---- | --------- | ------ | ----- | ------------------------------------------------------------ |
 | 0xF8 | 7‑3  | Unknown   | R      | 0     | Never seen set.                                              |
-| 0x04 | 2    | PUMP2     | R      | 0     | Pump 2 running, on tubs with a real second pump (reported by another owner, 2026-12-18; not seen on this tub). Pump 2 on this tub shows in `<heat>` bit 0. Set `pump2_status_field: "2"` and `pump2_status_bitmask: "0x04"` to use it. |
-| 0x02 | 1    | JET1_HIGH | R      | 0     | Jet 1 running at high speed (jets).                          |
-| 0x01 | 0    | JET1_LOW  | R      | 0     | Jet 1 running at low speed (Recirculation Active). The spa controls this by itself. |
+| 0x04 | 2    | PUMP2     | R      | 0     | Pump 2 running, on tubs with a real second pump (reported by another owner). |
+| 0x02 | 1    | Pump1_HIGH | R      | 0     | Pump 1 running at high speed.                          |
+| 0x01 | 0    | Pump1_LOW  | R      | 0     | Pump 1 running at low speed (Recirculation Active). The spa controls this by itself. |
 
 ##### `F3: (accessories)`
 
@@ -309,7 +309,7 @@ Values seen: `00` = normal, `01` = priming, `50` = Serenity, `03` = priming plus
 | 0x0E | 3‑1  | Unknown  | R      | 0     | Never seen set.                                              |
 | 0x01 | 0    | OPTION   | R      | 0     | Option output on (on some spas this is actually pump 2)      |
 
-Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Jet 2 on.
+Common values: `10` = idle, `90` = heater on (start-up, 110 V), `50` = at temperature, `11` = Pump 2 on.
 
 ##### **`F5: (temp)`**
 
@@ -329,7 +329,7 @@ Bits 0-5 say what is cycle is running; bits 6 and 7 belong to the heater.
 | 0x40 | 6    | Unknown         | Seen      | On for up to about 40 s while the heater steps up from start-up to full power. Meaning unknown. ***THIS SHOULD BE LOOKED AT FURTHER AND MAY INDICATE HEATER ON LOW POWER, PERHAPS IN CONJUNCTION WITH F4 BIT7*** |
 | 0x20 | 5    | FC4             | Confirmed | Filter cycle 4 running.                                      |
 | 0x10 | 4    | FC3             | Confirmed | Filter cycle 3 running.                                      |
-| 0x08 | 3    | Energy Interval | Seen      | Energy Interval is active. The spa's short temperature check with Jet 1 low |
+| 0x08 | 3    | Energy Interval | Seen      | Energy Interval is active. The spa's short temperature check with Pump 1 low |
 | 0x04 | 2    | Unknown         | Unknown   | Never seen set.                                              |
 | 0x02 | 1    | FC2             | Confirmed | Filter cycle 2 running.                                      |
 | 0x01 | 0    | FC1             | Confirmed | Filter cycle 1 running.                                      |
@@ -431,15 +431,15 @@ Simulates key presses on top panel
 
 | Control | Does on this tub | Change in the `$G0` reply | Confidence |
 |---|---|---|---|
-| `00` | Jet 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed (ESP32), 123-176 ms |
-| `01` | Sent by the app's "Jet 2" button; nothing happened on this tub. On a tub with a real second pump it toggles pump 2 (set `pump2_panel_button: "0x01"`) | none here; `<pumps>` bit 2 there | Seen (app capture, 2026-12); other tub reported by another owner, 2026-12-18, not tested by us |
+| `00` | Pump 1: steps off -> low -> high -> off | `<pumps>`: 00 -> 01 -> 02 -> 00 | Confirmed (ESP32), 123-176 ms |
+| `01` | Sent by the app's "Pump 2" button; nothing happened on this tub. On a tub with a real second pump it toggles pump 2 (set `pump2_panel_button: "0x01"`) | none here; `<pumps>` bit 2 there | Seen (app capture, 2026-12); other tub reported by another owner, 2026-12-18, not tested by us |
 | `07` | Light toggle | `<acc>` bit 0x80 | Confirmed (ESP32), 117-222 ms |
-| `08` | Option: Jet 2 toggle | `<heat>` bit 0x01 | Confirmed (app) |
+| `08` | Option: Pump 2 toggle | `<heat>` bit 0x01 | Confirmed (app) |
 | `02`-`06` | seen on the panel bus, unidentified | | Unknown |
 
 Examples:
 - Light on (from off): `$A0,0,07,!,AA,55` -> `$G0,0,00,00,80,10,66,00` (light bit set).
-- Jet 1 off to high: `$A0,0,00` twice, about 0.7 s apart -> `$G0` with `<pumps>` = `01`, then `02`.
+- Pump 1 off to high: `$A0,0,00` twice, about 0.7 s apart -> `$G0` with `<pumps>` = `01`, then `02`.
 
 All controls are toggles. The firmware reads the current state first and only sends when a change is needed.
 
@@ -613,7 +613,7 @@ Send:`$T7,1,<minutes>,02`
 
 **Fields:** the type is `<type>` = `$T7`; F0 = `1`; F1 = `<minutes>` (hex); F2 = `02` (always).
 
-Starts Serenity mode for `<minutes>` (hex, 5-240; the app offers no "off"), or changes the length while it runs. Serenity turns off recirculation (Jet 1 low), the heater and Jet 2 (Option); the light is not affected.
+Starts Serenity mode for `<minutes>` (hex, 5-240; the app offers no "off"), or changes the length while it runs. Serenity turns off recirculation (Pump 1 low), the heater and Pump 2 (Option); the light is not affected.
 
 **Expected reply:** `$A7,0,01,53,<minutes>` (register 0x53 = Serenity minutes), then `$G0` with `<mode>` = `50` within about 0.4 s. The firmware's Serenity switch starts it for `serenity_minutes` (30) and turns it off with `$T7,1,01,02`.
 
@@ -745,7 +745,7 @@ Registers that change in normal use: 0x43 (a counter), 0x46-0x49, 0x51-0x58, 0x5
 | 0xB4-0xBD | unused? | `FF` | Unknown |
 | 0xBE-0xC7 | unknown | `00` | Unknown |
 | 0xC8-0xFF | a repeating 6-byte record `01 01 00 15 24 08` (0xCE reads `08`, the only break in the pattern) | | Unknown |
-| 0xEA-0xEE | inside that record. The app's no-heat screen (3:01 AM for 1:03, Mon/Wed/Fri) wrote `D9 D9 D0 F5 F5` here (`$A7,0,05,EA,...`) instead of 0x87-0x8B. Afterwards the panel misbehaved (most buttons dead, Menu toggled the jets); we restored `24 08 01 01 00`, power-cycled, and the panel worked again. **Don't use the app's no-heat screen.** | `24 08 01 01 00` | Seen (app) |
+| 0xEA-0xEE | inside that record. The app's no-heat screen (3:01 AM for 1:03, Mon/Wed/Fri) wrote `D9 D9 D0 F5 F5` here (`$A7,0,05,EA,...`) instead of 0x87-0x8B. Afterwards the panel misbehaved (most buttons dead, Menu toggled the pumps); we restored `24 08 01 01 00`, power-cycled, and the panel worked again. **Don't use the app's no-heat screen.** | `24 08 01 01 00` | Seen (app) |
 
 #### Panel locks (register 0x86)
 
@@ -754,9 +754,9 @@ The locks are mutually exclusive: 0x86 holds one value, so only one lock can be 
 | 0x86 | Lock | Blocks | Still works |
 |---|---|---|---|
 | `00` | Off | nothing | everything |
-| `01` | Panel | jets and temperature | the menu (so it can be unlocked from the panel) |
-| `02` | Temp | temperature up/down | jets, light, menu |
-| `03` | Menu | the menu | jets, light, temperature |
+| `01` | Panel | Pumps and temperature | the menu (so it can be unlocked from the panel) |
+| `02` | Temp | temperature up/down | Pumps, light, menu |
+| `03` | Menu | the menu | Pumps, light, temperature |
 
 - Set from the panel menu, the controller announces the new value at once (`$A7,0,01,86,<nn>`).
 - Written from the bus with `$A9,1,01,86,<nn>`; echoed as `$A7,0,01,86,<nn>` in about 0.3 s. Confirmed (ESP32): writing `00` cleared a menu lock.
@@ -778,7 +778,7 @@ How the controller starts, what each side sends and when. Times are approximate 
 | t0 + about 2 s | `$F2,0`: "is a WiFi module there?" | See 5.2. It only appears at boot and is never relayed to the cloud. |
 | t0 + about 5 to 7 s | `$G2` (clock, day 09 = not set), `$G1` (controller broadcast, purpose unknown), `$G0`. | `$G2` carries the time counting from power-up (for example 00:01:06). |
 | t0 + about 6 to 10 s | Register dump: seven `$A7` frames over about 2 s, 200-350 ms apart (0x32, 0x00, 0x32 in 10-byte pieces, 0x46, 0x5F, 0x78, 0xA0). Register 0x43 (counter) is up by 6. | Covers registers 0x00-0x1D, 0x32-0x4F, 0x46-0x5E, 0x5F-0x77, 0x78-0x95 and 0xA0-0xB3. The first block starts at 0x32: this is the controller's "I just rebooted" mark. |
-| t0 + about 4 to 5 min | Priming ends: mode byte bit 0 clears (about 3 min 45 s to 5 min; or earlier if RETURN is pressed). Ozone goes off. | Jet 1 low starts by itself at the end of priming. |
+| t0 + about 4 to 5 min | Priming ends: mode byte bit 0 clears (about 3 min 45 s to 5 min; or earlier if RETURN is pressed). Ozone goes off. | Pump 1 low starts by itself at the end of priming. |
 | After priming | `$G0` broadcasts resume (every 1-5 s while a pump runs). Heater low about 35 s after the pump starts; high about 4.5 min later. | The heater runs only while a pump circulates. |
 
 Example (a boot with a WiFi module that answers):
@@ -849,7 +849,7 @@ Boot C (2026-12-03, 1:24 PM, WiFi module paired and online, app open on the phon
 
 Also seen in boot C:
 - With the app open, the controller sends `$G0` on its own every 1-5 s, but **not during priming**: from power-up until priming ended, every `$G0` was a reply to the ESP32's poll. The broadcasts resumed the moment priming ended.
-- Priming (mode 01) ended at 13:28:01, 3 min 43 s after power-up; Jet 1 low started 0.8 s later and ozone went off at the same moment. Heating started at 13:28:36.
+- Priming (mode 01) ended at 13:28:01, 3 min 43 s after power-up; Pump 1 low started 0.8 s later and ozone went off at the same moment. Heating started at 13:28:36.
 - Opening the app's General Info screen sent no new frames; the app kept its normal `$G5`/`$G7`/`$G3`/`$G2`/`$G8` cycle.
 - All `$G3` and `$G5` replies were `00` (°F).
 
@@ -863,7 +863,7 @@ The ESP32 is powered through JP18, so a spa power-cycle also reboots the ESP32. 
 | Wait until priming finishes | off | off (switched on 44 s earlier; the ESP32 reboot lost it, see below) | off |
 | Clock set sent | at 8:02:33 (+58 s, during priming) and 8:07:09 | not seen (the ESP32's first ~30 s is not in the log); the spa clock read correct at 10:38 PM, so it was almost certainly set | no |
 | Did the set take | the first no, the second yes | yes (inferred) | n/a (clock stayed at power-up time) |
-| Pump after priming | none | none | Jet 1 low from the start of heating |
+| Pump after priming | none | none | Pump 1 low from the start of heating |
 | Result | Heater Overheat 8:11:45 PM | Heater Overheat 10:42:09 PM | no overheat |
 
 Timeline of the 8:02 PM boot, measured on the spa's clock: power-up +0 s (8:01:36); the ESP32 is up at about +28 s (8:02:04); the spa's first frame, a `$G2` "not set", at about +55 s; priming starts, the register dump runs and `$F2` is asked at +60 to +62 s; priming ends at +5 min (8:06:37); Heater low starts 35 s after priming ends; high starts 265 s later (8:11:37); the overheat latches 8 s after that (mode byte bit 1, 0x02, set: first `16`, then `03` with the priming bit also set; heater off, no pump). The 10:33 PM boot ran the same sequence (priming end 10:37:01, low 10:37:36, high 10:42:01, overheat 10:42:09). Recirculation Failure ("no pump for 60 s") fired about 1 min after priming ended in both.
@@ -886,7 +886,7 @@ Still open:
 
 ### 5.6 Clock-set tests (2026-12-28 on)
 
-Question: does setting the clock after a spa boot make the top panel come up wrong? Failure = most panel buttons send the Jet 1 key and the display shows Celsius. Registers (0x00-0x1D, 0xCA-0x108) read normal during a failure. Times are Mountain. "Delay" = the rule in force when the clock was set (5.4). One row per spa boot; add rows as tests are run.
+Question: does setting the clock after a spa boot make the top panel come up wrong? Failure = most panel buttons send the Pump 1 key and the display shows Celsius. Registers (0x00-0x1D, 0xCA-0x108) read normal during a failure. Times are Mountain. "Delay" = the rule in force when the clock was set (5.4). One row per spa boot; add rows as tests are run.
 
 | Date, boot | Wait | Sync | Delay rule | Priming ended | Heater Low | Clock set | Panel |
 |---|---|---|---|---|---|---|---|
@@ -899,7 +899,7 @@ Question: does setting the clock after a spa boot make the top panel come up wro
 | Dec 29 07:38 | on | on | Clock Set Delay 300 s | 07:38:42 | 07:39:18 (High 07:43:44) | 07:43:44 | fine after boot; **failed about 07:51** (7 min after the set, nothing in the ESP32 log at that time; one `$A4` read at 0x50 got no reply at 07:39:25; the ESP32's 10-min settings read ran at 07:49:24-26) |
 | Dec 29 07:52 | on | on | Clock Set Delay 300 s | 07:52:58 | 07:53:34 | 07:58:00 | **failed** (time not noted yet); the ESP32's first register load had a corrupt frame (07:53:41) and one read with no reply (0x6E) |
 | Dec 29 08:07 | on | on | Clock Set Delay 600 s | 08:07:58 | 08:08:26 | 08:17:53 | **failed** at 08:16:50 (Tim, confirmed), 1 min before the set; panel clock still wrong; register load 8 of 8, no corrupt frame |
-| Dec 29 08:23 | on | on, Simulate WiFi Module on | Delay 300 s | 08:23:41 | 08:24:17 | none yet | **failed** about 1.5 min after power-up (Jet 1 cycling from 08:25:19); controller sent only 1 probe (answered), then stopped probing |
+| Dec 29 08:23 | on | on, Simulate WiFi Module on | Delay 300 s | 08:23:41 | 08:24:17 | none yet | **failed** about 1.5 min after power-up (Pump 1 cycling from 08:25:19); controller sent only 1 probe (answered), then stopped probing |
 | Dec 29 08:28 | on | off, then on at 08:40 | Delay 30 s | - | 08:29:28 | 08:40:23 | good (checked 08:59); Register Load On |
 | Dec 29 09:11 | on | on, Simulate on, first clock poll held until the delay | Delay 300 s | 09:11:55 | - | 09:16:58 | **failed** at 09:16:11, before any clock frame |
 | Dec 29 09:24 | on | off, Simulate off, Register Load On | - | - | - | none | **failed** about 9:25; the ESP32's first register load ran 09:25:14 to 09:25:16 |
@@ -929,7 +929,7 @@ Many items are on more than one list.
 
 | Frame | Gives | When |
 |---|---|---|
-| `$G0` | Status: priming, Serenity, overheat, Jet 1 off/low/high, Jet 2, light, ozone, heater (low/high), at target, water temperature, filter cycle running | Every 1-5 s while a pump runs; right after any change or command |
+| `$G0` | Status: priming, Serenity, overheat, Pump 1 off/low/high, Pump 2, light, ozone, heater (low/high), at target, water temperature, filter cycle running | Every 1-5 s while a pump runs; right after any change or command |
 | `$G2` | Spa clock (date, time, day of week; day 09 = not set) | Once at boot, right after a clock set |
 | `$G1` | Controller broadcast, purpose unknown | At boot |
 | `$A7` | The new value of any register that changed: setpoint, heat mode, units, timeouts, Serenity minutes, Silent Time days, 12/24 h, rotate view, language, panel locks, filter and No Heat Time **days**, register 0x95 (menu opened), WiFi module present (0x7E) | When a setting changes, from the panel, the app or us |
@@ -942,7 +942,7 @@ Registers 0x00-0xB3 with gaps (seen in the log as 0x00-0x1D, 0x32-0x3B, 0xA0-0xB
 
 **3. `$G0` status (the only source of live state)**
 
-Priming, Serenity, overheat, Jet 1 state, Jet 2, light, ozone, heater low/high, at target, water temperature, filter cycle running. Registers hold settings, not live state.
+Priming, Serenity, overheat, Pump 1 state, Pump 2, light, ozone, heater low/high, at target, water temperature, filter cycle running. Registers hold settings, not live state.
 
 **4. Specific queries**
 
@@ -1009,13 +1009,13 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
   meaning unknown, a Cleaner Cycle candidate). No register is known for Cleaner Cycle.
 - **Error screens** (all "Press RETURN to clear"): Plumbing Error, Insufficient Flow, Low Flow; Water Overheat at
   110 F / 43 C ("wait for water to cool"); Heater Overheat at 118 F / 48 C ("wait to cool, check enough water flow
-  through the heater"); Potential Freeze: all jets and blowers turn on automatically when sensor 1, 2 or 3 detects low
+  through the heater"); Potential Freeze: all Pumps and blowers turn on automatically when sensor 1, 2 or 3 detects low
   temperature and shut off when all three reach the desired temperature; Sensor 1/2/3 open or short.
 - **Priming mode** ends with RETURN, a TEMP (up/down) press, or after 4 minutes of inactivity.
 - **Panel sleep:** the panel sleeps after 60 minutes and polls the water temperature when woken. Changing the set
   temperature makes the pump run to get an accurate reading.
 - **Heat modes:** Standard (we call it Normal); Energy Saving (we call it Economy; reduces polling for water temperature); Vacation (set temperature 60 F).
-- **Device timeouts (defaults):** light 60 min, blower 15, jet low 60, jet high 15. Maximums: light 4 h, pump high and
+- **Device timeouts (defaults):** light 60 min, blower 15, Pump low 60, Pump high 15. Maximums: light 4 h, pump high and
   blower 1 h, pump low 2 h.
 - **Panel icons:** Filter cycle 1-4, polling cycle "P", heater start-up.
 - **Other menu items:** panel lock cancel procedure, Reset Wi-Fi, Service mode, Demo mode.
@@ -1028,7 +1028,7 @@ Cold Climates"). I could not open the PDF myself; these are the owner's findings
 
 - **Panel presses on JP18:** a key pressed on the spa's own panel sends nothing on JP18. The only visible effect is the `$G0` status change (and `$A7` for settings). `$A0,0,<key>` is what the ESP32 or the app sends *to* the controller. So Learning Mode shows the effect of a press, not the press itself; the Learn Note (typed by hand) labels it.
 - **Learning Mode** (switch, config category, off at boot): sends only `$G0,0` every 2 s (`learn_poll_s`; every 15th is `$G7,0`), no commands, reads or clock writes. Logs each `$G0` frame with a change outside `learn_ignore_masks` (at INFO), first `Status format is: <type>,<constant>,<F1>,...,<F6>   Ex: "$G0,0,00,01,00,10,64,00"`, then the first frame as `Recd Status Msg: $G0,0,...` (trailer removed), and after that each changed frame, then per changed field `Change in $G0 status: Field N changed from a to b. Bits changed: 0xNN`; other frame types the same way, `$A7` frames are stored by register address and logged as `Recd $A7 Msg: ...` followed by `Change in $A7 announcement: Reg 0xNN changed from a to b. Bits changed: 0xNN` for each register that differs from its last stored value (a register seen for the first time is stored without a change line), `$G2` not at all. Start with the setpoint well below the water temperature, pumps, recirculation and light off, and no filter cycle running.
-- **Jet 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` F2, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Jet 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
+- **Pump 1 (pump 1)** (`pump1_*` in `esphome-neo-core.yaml`): `$G0` F2, mask 0x03: 0 off, 1 low, 2 high (3 never seen). One Pump 1 switch = High only (Low is "Recirculation Active"). Changing state presses key 0x00 once, waits 1.5 s for the status frame, and repeats until the target state shows (max 4 presses).
 
 ### 6.4 Registers 0x43 and 0x7E: what we know (2026-12-15)
 
@@ -1065,13 +1065,13 @@ The firmware re-reads the spa's settings block on a timer. The interval is the s
 
 ### 6.6 Pipe freeze protection (2026-12-16)
 
-`pipe_freeze.yaml`, built when `pipe_temp_sensor` names a Home Assistant sensor (degrees F). Every 10 s: protection on, pipe temperature valid and below the trigger (default 50 F), bus OK, control enabled, not Learning Mode or priming, and Jet 1 off by `$G0` -> one `$A0,0,00` key press (off -> low). Runs during Silent Time. No other frame is sent; the spa's heater and jet timer do the rest. After Jet 1 stops it waits `pipe_freeze_cooldown_min` (5) before pressing again. Not yet tested on the spa: a press to Low during Silent Time, and how long Low runs.
+`pipe_freeze.yaml`, built when `pipe_temp_sensor` names a Home Assistant sensor (degrees F). Every 10 s: protection on, pipe temperature valid and below the trigger (default 50 F), bus OK, control enabled, not Learning Mode or priming, and Pump 1 off by `$G0` -> one `$A0,0,00` key press (off -> low). Runs during Silent Time. No other frame is sent; the spa's heater and Pump timer do the rest. After Pump 1 stops it waits `pipe_freeze_cooldown_min` (5) before pressing again. Not yet tested on the spa: a press to Low during Silent Time, and how long Low runs.
 
 ### 6.7 Freeze Warning (2026-12-15)
 
 Binary sensor "Freeze Warning" (device_class problem). On when the spa's water temperature reads below `freeze_warn_f` (55 F); off again at `freeze_clear_f` (57 F) or above, so it does not flap. Both are in the settings block. It uses the firmware's internal water temperature, which is always in F whatever the panel shows. With no valid reading (bus silent) the state is left as it was and it never turns on. A WARN line is logged when it turns on and an INFO line when it clears. It counts as a Critical Hot Tub Alarm; all alarms and their levels are listed in the README ("Alerts").
 
-**Limit (important):** the spa's temperature reading freezes while the pump is off (README, "Temperature lag"). So the sensor only sees cooling after a pump has run: a filter cycle, an Energy Interval run, heating, a jet, or the spa's own freeze protection (the manual says the spa runs the jets by itself when it gets cold; the manual's exact trigger is not confirmed here). A tub that cooled while idle shows up at the next run, up to one Energy Interval later. A pump that starts with cold water in the pipes can briefly read low (09:00 on 2026-12-15 read 69 F against a tub near 100 F), so a low reading right after a pump starts is not proof the tub is that cold. The thresholds (55 on, 57 off, set by the owner 2026-12-15) are deliberately well above freezing because the spa can sit off for hours, the air can be far below zero and the pipes can be colder than the sensor. The Energy Interval is set low so the pump (and a fresh reading) comes often.
+**Limit (important):** the spa's temperature reading freezes while the pump is off (README, "Temperature lag"). So the sensor only sees cooling after a pump has run: a filter cycle, an Energy Interval run, heating, a Pump, or the spa's own freeze protection (the manual says the spa runs the Pumps by itself when it gets cold; the manual's exact trigger is not confirmed here). A tub that cooled while idle shows up at the next run, up to one Energy Interval later. A pump that starts with cold water in the pipes can briefly read low (09:00 on 2026-12-15 read 69 F against a tub near 100 F), so a low reading right after a pump starts is not proof the tub is that cold. The thresholds (55 on, 57 off, set by the owner 2026-12-15) are deliberately well above freezing because the spa can sit off for hours, the air can be far below zero and the pipes can be colder than the sensor. The Energy Interval is set low so the pump (and a fresh reading) comes often.
 
 Temp Stuck was removed on 2026-12-15 (replaced in purpose by the Heater Overheat bit; it also stayed on for 11 hours whenever the water sat above the setpoint with the pump off).
 
@@ -1094,7 +1094,7 @@ does:") above each entity in `esphome-neo-core.yaml`.
 | No Heat Time Start / Length | Heater blocked | 0x87-0x8B |
 | Serenity | Timed quiet mode | `$T7` (0x53) |
 | Device timeouts (no entity yet) | Auto-off for pump high/low and light | 0x46-0x49, `$T3` |
-| Light, Jet 1, Jet 2 | Panel keys | `$A0` |
+| Light, Pump 1, Pump 2 | Panel keys | `$A0` |
 | Change Filter Now (button), Filter Last Changed (config date), Filter Change Frequency (days, default 180), Filter Change Required (problem sensor) | Filter change reminder, kept in the ESP32 only | ESP only |
 | Learning Mode | Sends status requests only; logs what changed (see "Learning Mode") | `$G0`, `$G7` |
 | Enable Hot Tub Control | Master switch: off = send nothing | ESP only |
@@ -1105,11 +1105,11 @@ does:") above each entity in `esphome-neo-core.yaml`.
 
 Different spas report things in different places. Use this to fill in `pump1_*` and `pump2_*` (and to add something else).
 
-1. **Panel key code.** The code the panel sends for a button. Known on the tested tub: `0x07` light, `0x00` pump 1 (Jet 1; one key steps off -> low -> high -> off), `0x08` the Option output (pump 2 here). Another tub may use other codes (a blower, a waterfall, a second two-speed pump; one owner reports `0x01` for a real second pump).
+1. **Panel key code.** The code the panel sends for a button. Known on the tested tub: `0x07` light, `0x00` pump 1 (Pump 1; one key steps off -> low -> high -> off), `0x08` the Option output (pump 2 here). Another tub may use other codes (a blower, a waterfall, a second two-speed pump; one owner reports `0x01` for a real second pump).
 2. **Status field and bitmask.** Where the spa says whether it is on. Turn on Learning Mode (Configuration section in Home Assistant): the ESP32 then sends no commands (only status requests) and logs each status change. Press the panel button and read the log:
    `Change in $G0 status: Field 2 changed from 00 to 01. Bits changed: 0x01`
    That means F2, bit 0x01. Press again for the next step: "Field 2 changed from 01 to 02. Bits changed: 0x03". All the bits that moved together form the mask (here 0x03, so the value 0, 1, 2 is the speed). The "field" number in the log is the F number, as in 3.1 and the `$G0` tables (the type is not numbered, F0 is the constant `0`, `<mode>` is F1, `<pumps>` F2, `<acc>` F3, `<heat>` F4, `<temp>` F5, `<filter>` F6), and it is the value for `pumpN_status_field`. On the tested tub: F2 bit 0x01 = pump 1 low (recirculation), bit 0x02 = pump 1 high; F3 bit 0x80 = light, 0x40 = ozone; F4 bit 0x01 = the Option output (pump 2 here). Your spa may differ: always check with Learning Mode before trusting these.
-3. **Toggle or cycle.** A *toggle* (a light, an option output, a one-speed pump): the key flips it on and off. Use a plain template switch whose state is the status bit, like "Jet 2" and "Light" in `esphome-neo-core.yaml`:
+3. **Toggle or cycle.** A *toggle* (a light, an option output, a one-speed pump): the key flips it on and off. Use a plain template switch whose state is the status bit, like "Pump 2" and "Light" in `esphome-neo-core.yaml`:
    ```yaml
    switch:
      - platform: template
@@ -1123,14 +1123,14 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
        turn_off_action:
          - lambda: if ((id(g0_raw)[4] & 0x01) != 0) id(neo_key)->execute(0x08);
    ```
-   A *cycle* (Jet 1): the same key steps through several states. The bitmask value gives the state number (0 off, 1 low, 2 high) and the firmware presses until the target shows. Copy `pump1_state`, `pump1_presses`, the `pump1_goto` script, the 1 s interval and the "Jet 1" switch in `esphome-neo-core.yaml`, and change the numbers.
+   A *cycle* (Pump 1): the same key steps through several states. The bitmask value gives the state number (0 off, 1 low, 2 high) and the firmware presses until the target shows. Copy `pump1_state`, `pump1_presses`, the `pump1_goto` script, the 1 s interval and the "Pump 1" switch in `esphome-neo-core.yaml`, and change the numbers.
 4. **Two-bit values.** If the two bits are 0x03, a value of 3 is not expected: it is shown as unknown and the switch does nothing until the state is one of the known steps again.
 5. **Reversed meaning is not supported.** If your low and high bits are the other way round, swap the state numbers in `pump1_goto`.
 6. **Compile-time.** After editing a substitution you must recompile and flash. Entity names and ids change only when you change `name:` or `id:`.
 
 ### 6.10 To-do
 
-- Device timeouts: re-test the `$T3` mapping and units (raw 15, 35, 30, 42 min vs the manual defaults: light 60, blower 15, jet low 60, jet high 15).
+- Device timeouts: re-test the `$T3` mapping and units (raw 15, 35, 30, 42 min vs the manual defaults: light 60, blower 15, Pump low 60, Pump high 15).
 - Unknown panel commands: Cleaner Cycle register, Service mode, Reset Wi-Fi, Demo mode, the RETURN key code.
 - Static photo of the tub as the card background.
 - Filter-cycle day-mask (`$T9`) format is not settled; the owner to work with Claude to settle it (T9 from the ESP is unreliable; the read-back currently does not compare it). Reminder set for about Dec 24.
@@ -1144,9 +1144,9 @@ Different spas report things in different places. Use this to fill in `pump1_*` 
 
 | `$G1` byte | Seen (this tub / old board) | Compared with `$G0` | Reading |
 |---|---|---|---|
-| F1 | `02` / `06` | `<pumps>` (F2): `0x01` recirculation, `0x02` Jet 1, `0x04` = the second-pump bit another owner reports | This tub has Jet 1 only. The old board also had a second pump. |
+| F1 | `02` / `06` | `<pumps>` (F2): `0x01` recirculation, `0x02` Pump 1, `0x04` = the second-pump bit another owner reports | This tub has Pump 1 only. The old board also had a second pump. |
 | F2 | `C0` / `C0` | `<acc>` (F3): `0x80` light, `0x40` ozone generator | Light and ozone fitted. `C0` is exactly those two bits. |
-| F3 | `51` / `80` | `<heat>` (F4): known bits `D1` = `0x80` heater full power, `0x40` heater going to full power, `0x10` unknown, `0x01` Option output (Jet 2 here) | `51` and `80` are both subsets of `D1`. |
+| F3 | `51` / `80` | `<heat>` (F4): known bits `D1` = `0x80` heater full power, `0x40` heater going to full power, `0x10` unknown, `0x01` Option output (Pump 2 here) | `51` and `80` are both subsets of `D1`. |
 
 Does not fit cleanly: `51` leaves out `0x80`, which does occur in `$G0`; the mode byte (F1 of `$G0`) has no matching `$G1` byte; and with only two boards seen, a coincidence is possible.
 
